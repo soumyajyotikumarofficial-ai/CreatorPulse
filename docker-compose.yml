@@ -1,0 +1,25 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports: ["5078:8080"]
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      ASPNETCORE_ENVIRONMENT: Development
+      AI_SERVICE_URL: http://ai-service:8000
+    volumes:
+      - backend-data:/app/data
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    ports: ["8000:8000"]
+  frontend:
+    build:
+      context: ./frontend/creatorpulse-web
+      dockerfile: Dockerfile
+    ports: ["4200:80"]
+    depends_on: [backend,ai-service]
+volumes:
+  backend-data:

@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CreatorPulse.API/CreatorPulse.API.csproj" />
+    <Project Path="src/CreatorPulse.Application/CreatorPulse.Application.csproj" />
+    <Project Path="src/CreatorPulse.Domain/CreatorPulse.Domain.csproj" />
+    <Project Path="src/CreatorPulse.Infrastructure/CreatorPulse.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CreatorPulse.UnitTests/CreatorPulse.UnitTests.csproj" />
+    <Project Path="tests/CreatorPulse.IntegrationTests/CreatorPulse.IntegrationTests.csproj" />
+  </Folder>
+</Solution>
