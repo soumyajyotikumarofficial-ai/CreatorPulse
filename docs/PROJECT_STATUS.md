@@ -1,6 +1,6 @@
 # CreatorPulse AI - Project Status
 
-Last updated: 2026-12-20
+Last updated: 2026-12-23
 
 ## Purpose
 
@@ -33,6 +33,11 @@ This document records the implementation completed for CreatorPulse AI, current 
 - Added account and date selectors, dashboard charts, content cards, navigation, theme switching and demo synchronization feedback.
 - Added API calls to the .NET dashboard and report endpoints.
 - Added clearly labeled demo data in the product UI.
+- Added API-driven dashboard, reports and individual account loading.
+- Added account-avatar selection for Instagram and YouTube demo dashboards.
+- Added loading, retry, empty and unavailable-metric states.
+- Added local CORS support for both Angular hostnames.
+- Added an Angular Vitest unit-test target.
 
 ### AI service
 
@@ -48,25 +53,33 @@ This document records the implementation completed for CreatorPulse AI, current 
 
 ## Validation performed
 
-The following local checks were performed on 2026-12-20.
+The following local checks were performed on 2026-12-23.
 
 | Area | Result |
 | --- | --- |
 | AI service / pytest | Passed: 4 tests |
-| .NET solution build | Builds successfully, with package vulnerability and preview SDK warnings |
-| .NET test execution | Aborted because restored test-host/package assets are missing |
-| Angular build | Failed because Angular package assets are missing from `node_modules` |
-| Environment tools | .NET 10 preview SDK, Node.js 24.14.0, npm 11.11.0 and Python 3.14.3 detected |
+| .NET SDK | Stable 10.0.405, pinned with `global.json` |
+| .NET restore | Passed with `--force-evaluate` |
+| .NET unit tests | Passed: 2 |
+| .NET integration tests | Passed: 4 |
+| NuGet vulnerable package scan | No vulnerable packages detected |
+| Angular dependency restore | Passed: `npm ci` |
+| Angular production build | Passed |
+| Angular unit tests | Passed: 1 test file |
+| Local backend | Started and `/health` returned healthy |
+| Local Python AI service | Started and `/health` returned healthy |
+| Local Angular app | Started and returned HTTP 200 |
+| Browser integration | Dashboard loaded followers, engagement, report and content from the backend |
+| Individual account dashboard | `ig-arjun` loaded 128.4K followers and 146K available account reach |
+| .NET-to-Python proxy | Successfully returned a structured mock intelligence response |
+| Docker Compose configuration | `docker compose config` passed |
+| Docker Compose runtime | Not started because the Docker Desktop Linux engine is unavailable |
 
-Known .NET warnings:
-
-- The installed SDK is a preview build.
-- NuGet reports a known vulnerability in `SQLitePCLRaw.lib.e_sqlite3` 2.1.11.
-- Test execution reported missing `Castle.Core` and `testhost` assemblies.
-
-Known Angular issue:
-
-- `npm run build` could not resolve `@angular/core`, `@angular/common` and `@angular/common/http` because required package files under `node_modules` are incomplete or absent.
+Environment:
+- Node.js 24.14.0
+- npm 11.11.0
+- Python 3.14.3
+- .NET SDK 10.0.405
 
 ## Issues and limitations
 
@@ -79,7 +92,7 @@ Known Angular issue:
 - EF Core migrations and a completed persistent seed workflow are not finished.
 - Live synchronization, pagination, retries and rate-limit handling are not implemented.
 - The 90-day demo dataset is not represented by complete persisted history.
-- Individual account dashboards and content detail routes need fuller frontend and backend implementation.
+- Individual account dashboards exist for the demo dataset, but live content detail routes and provider-backed synchronization remain incomplete.
 - Sentiment, audience demographics, recurring commenter and content-request calculations are placeholders or not implemented.
 - LangGraph, RAG, embeddings, FAISS, Gemini integration and external trend support are not implemented beyond the mock endpoint.
 - Hangfire scheduled synchronization and daily report generation are not implemented.
@@ -92,7 +105,8 @@ Known Angular issue:
 - Swagger is not presently registered in the API.
 - Internal AI service exposure and network boundaries should be hardened for deployment.
 - No migration, backup or production secret-management process is implemented.
-- Dependency vulnerability warnings require remediation.
+- .NET NuGet transitive vulnerability found in the original SQLite dependency was resolved by upgrading EF Core SQLite to 10.0.16.
+- Frontend `npm audit` reports 18 remaining advisories; no force-upgrade was applied without compatibility validation.
 - No real credentials or real API responses have been verified.
 
 ### Test gaps
@@ -100,8 +114,9 @@ Known Angular issue:
 - Authentication, account ownership and account isolation tests are missing.
 - Provider adapter, synchronization and duplicate-prevention tests are missing.
 - RAG isolation and prompt-injection tests are limited.
-- Angular unit tests and critical end-to-end workflows are missing.
-- Docker Compose startup and CI have not been fully validated.
+- Angular has one basic unit test; critical end-to-end navigation and account workflows need broader automation.
+- Docker Compose startup could not be validated at runtime because Docker Desktop's Linux engine was unavailable.
+- Live credential and live-provider response validation remains impossible until credentials are supplied.
 
 ## What is left
 

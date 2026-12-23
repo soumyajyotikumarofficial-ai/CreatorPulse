@@ -25,28 +25,34 @@
       <div class="header-actions"><span class="demo">● DEMO DATA</span><button class="icon-btn" title="Notifications">◷</button><button class="icon-btn" title="AI status">◉</button><button class="sync" [disabled]="syncing()" (click)="syncAll()">{{syncing()?'Syncing…':'↻ Sync all'}}</button></div>
     </header>
 
-    <section class="controls"><button class="account-picker" (click)="selectAccount('all')"><span>All accounts</span><b>⌄</b></button><div class="account-avatars"><img *ngFor="let a of accounts()" [src]="a.profileImage"><span>+2</span></div><button class="range" (click)="setDateRange(dateRange()==='Last 30 days'?'Last 7 days':'Last 30 days')">▣ {{dateRange()}} <b>⌄</b></button></section>
+    <section class="controls"><button class="account-picker" (click)="selectAccount('all')"><span>{{selected()==='all'?'All accounts':'Selected account'}}</span><b>⌄</b></button><div class="account-avatars"><button *ngFor="let a of accounts()" (click)="selectAccount(a.id)" [title]="a.name"><img [src]="a.profileImage"></button></div><button class="range" (click)="setDateRange(dateRange()==='Last 30 days'?'Last 7 days':'Last 30 days')">▣ {{dateRange()}} <b>⌄</b></button></section>
     <div class="notice" *ngIf="notice()">{{notice()}}</div>
+    <section class="panel state" *ngIf="nav()!=='Overview' && nav()!=='Instagram' && nav()!=='YouTube'">
+      {{nav()}} is available in this demo through its API-backed dashboard state. Detailed navigation will be enabled when live account data is connected.
+    </section>
+    <section class="panel state" *ngIf="loading()">Loading dashboard data…</section>
+    <section class="panel state error" *ngIf="!loading() && error()">{{error()}} <button (click)="loadDashboard()">Retry</button></section>
+    <section class="panel state" *ngIf="!loading() && !error() && filteredContent().length===0">No content is available for this view.</section>
 
-    <section class="metrics">
-      <article><div class="metric-icon pink">◎</div><div><p>Instagram followers</p><h2>{{compact(overview()?.totalInstagramFollowers || 215000)}}</h2><small class="up">↗ 3.8% <em>this month</em></small></div></article>
-      <article><div class="metric-icon red">▶</div><div><p>YouTube subscribers</p><h2>{{compact(overview()?.totalYouTubeSubscribers || 961000)}}</h2><small class="up">↗ 2.4% <em>this month</em></small></div></article>
-      <article><div class="metric-icon violet">◉</div><div><p>Monthly reach</p><h2>1.42M</h2><small class="up">↗ 12.6% <em>vs previous</em></small></div></article>
-      <article><div class="metric-icon amber">↗</div><div><p>Avg. engagement</p><h2>6.8%</h2><small class="up">↗ 0.9% <em>vs previous</em></small></div></article>
+    <section class="metrics" *ngIf="!loading() && !error()">
+      <article><div class="metric-icon pink">◎</div><div><p>Instagram followers</p><h2>{{compact(overview()?.totalInstagramFollowers ?? overview()?.followers ?? null)}}</h2><small>API value</small></div></article>
+      <article><div class="metric-icon red">▶</div><div><p>YouTube subscribers</p><h2>{{compact(overview()?.totalYouTubeSubscribers ?? null)}}</h2><small>API value</small></div></article>
+      <article><div class="metric-icon violet">◉</div><div><p>Monthly reach</p><h2>{{compact(overview()?.monthlyReach ?? null)}}</h2><small>Unavailable without live API</small></div></article>
+      <article><div class="metric-icon amber">↗</div><div><p>Avg. engagement</p><h2>{{percentage(overview()?.averageEngagement ?? null)}}</h2><small>API value</small></div></article>
     </section>
 
     <section class="grid-main">
       <article class="panel growth"><div class="panel-head"><div><p>GROWTH</p><h3>Audience growth</h3></div><div class="legend"><span class="pink-dot">Instagram</span><span class="red-dot">YouTube</span></div></div><div class="chart"><div class="gridlines"></div><svg viewBox="0 0 700 180" preserveAspectRatio="none"><defs><linearGradient id="ig" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a855f7" stop-opacity=".35"/><stop offset="1" stop-color="#a855f7" stop-opacity="0"/></linearGradient></defs><path d="M0 150 C90 145,100 125,170 128 S250 110,300 112 S390 82,450 90 S540 45,700 32 L700 180 L0 180Z" fill="url(#ig)"/><path d="M0 150 C90 145,100 125,170 128 S250 110,300 112 S390 82,450 90 S540 45,700 32" fill="none" stroke="#b36bf4" stroke-width="3"/><path d="M0 160 C100 158,130 150,190 145 S310 128,370 130 S470 105,520 112 S620 75,700 68" fill="none" stroke="#ff5f67" stroke-width="3"/></svg><div class="axis"><span>Nov 21</span><span>Nov 28</span><span>Dec 5</span><span>Dec 12</span><span>Dec 19</span></div></div></article>
 
-      <article class="panel briefing"><div class="brief-head"><div class="spark">✦</div><div><p>AI MANAGER</p><h3>Daily briefing</h3></div><span>Just now</span></div><p class="brief-copy">{{report()?.summary}}</p><div class="signal"><span>↗</span><div><b>Best performing format</b><p>Educational Reels are earning 1.8× more engagement.</p></div></div><button class="brief-action">View full intelligence <b>→</b></button></article>
+      <article class="panel briefing"><div class="brief-head"><div class="spark">✦</div><div><p>AI MANAGER</p><h3>Daily briefing</h3></div><span>Just now</span></div><p class="brief-copy">{{report()?.summary || 'The AI briefing is unavailable.'}}</p><div class="signal" *ngIf="report()?.recommendations?.length"><span>↗</span><div><b>{{report().recommendations[0].title}}</b><p>{{report().recommendations[0].evidence}}</p></div></div><button class="brief-action" (click)="setNav('AI Manager')">View full intelligence <b>→</b></button></article>
     </section>
 
     <section class="grid-bottom">
       <article class="panel content-panel"><div class="panel-head"><div><p>TOP CONTENT</p><h3>What resonated</h3></div><button>View all →</button></div><div class="content-list">
-        <div class="content-row" *ngFor="let c of filteredContent().slice(0,4)"><img [src]="c.thumbnail"><div class="content-info"><span class="platform-tag" [class.youtube]="c.platform==='YouTube'">{{c.platform}}</span><b>{{c.title}}</b><small>{{c.format}} · {{c.publishedAt}}</small></div><div class="stat"><b>{{compact(c.views || 0)}}</b><small>views</small></div><div class="stat"><b>{{compact(c.likes || 0)}}</b><small>likes</small></div><div class="stat"><b>{{c.engagementRate}}%</b><small>engagement</small></div></div>
+        <div class="content-row" *ngFor="let c of filteredContent().slice(0,4)"><img [src]="c.thumbnail"><div class="content-info"><span class="platform-tag" [class.youtube]="c.platform==='YouTube'">{{c.platform}}</span><b>{{c.title}}</b><small>{{c.format}} · {{c.publishedAt}}</small></div><div class="stat"><b>{{compact(c.views)}}</b><small>views</small></div><div class="stat"><b>{{compact(c.likes)}}</b><small>likes</small></div><div class="stat"><b>{{percentage(c.engagementRate)}}</b><small>engagement</small></div></div>
       </div></article>
 
-      <article class="panel demand"><div class="panel-head"><div><p>AUDIENCE DEMAND</p><h3>Emerging topics</h3></div><button>↗</button></div><div class="topic"><span class="topic-rank">01</span><div><b>AI creator workflow</b><small>Rising · 42 mentions</small></div><em>↑ 32%</em></div><div class="topic"><span class="topic-rank">02</span><div><b>Budget tech setup</b><small>Rising · 31 mentions</small></div><em>↑ 24%</em></div><div class="topic"><span class="topic-rank">03</span><div><b>Regional quick recipes</b><small>Steady · 27 mentions</small></div><em>↑ 18%</em></div><button class="full">Explore audience intelligence →</button></article>
+      <article class="panel demand"><div class="panel-head"><div><p>AUDIENCE DEMAND</p><h3>Emerging topics</h3></div><button (click)="setNav('Audience Intelligence')">↗</button></div><div class="topic" *ngFor="let topic of report()?.emergingTopics?.slice(0,3); let i=index"><span class="topic-rank">{{(i+1)|number:'2.0-0'}}</span><div><b>{{topic}}</b><small>Reported in API demo briefing</small></div><em>Demo</em></div><button class="full" (click)="setNav('Audience Intelligence')">Explore audience intelligence →</button></article>
     </section>
   </main>
 </div>

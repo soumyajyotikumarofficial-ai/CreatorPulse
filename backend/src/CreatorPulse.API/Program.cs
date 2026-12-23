@@ -10,7 +10,10 @@ builder.Host.UseSerilog();
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddHealthChecks();
-builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins("http://localhost:4200").AllowAnyHeader().AllowAnyMethod()));
+builder.Services.AddCors(o => o.AddDefaultPolicy(p => p
+    .WithOrigins("http://localhost:4200", "http://127.0.0.1:4200")
+    .AllowAnyHeader()
+    .AllowAnyMethod()));
 builder.Services.AddDbContext<CreatorPulseDbContext>(options =>
     options.UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection") ?? "Data Source=creatorpulse.db"));
 builder.Services.AddSingleton<ISocialAccountProvider, SimulatedInstagramProvider>();
@@ -45,11 +48,35 @@ var content = new[] {
 app.MapGet("/api/accounts", () => accounts);
 app.MapGet("/api/accounts/{id}", (string id) => accounts.FirstOrDefault(a => a.Id == id) is { } account ? Results.Ok(account) : Results.NotFound());
 app.MapGet("/api/accounts/{id}/content", (string id) => content.Where(c => c.AccountId == id));
+app.MapGet("/api/accounts/{id}/dashboard", (string id) =>
+{
+    var account = accounts.FirstOrDefault(a => a.Id == id);
+    if (account is null)
+    {
+        return Results.NotFound();
+    }
+
+    var accountContent = content.Where(c => c.AccountId == id).ToArray();
+    var engagementValues = accountContent.Where(c => c.EngagementRate.HasValue).Select(c => c.EngagementRate!.Value).ToArray();
+    var reachValues = accountContent.Where(c => c.Reach.HasValue).Select(c => c.Reach!.Value).ToArray();
+
+    return Results.Ok(new
+    {
+        Demo = account.Mode == "Demo",
+        Account = account,
+        Followers = account.Followers,
+        AverageEngagement = engagementValues.Length > 0 ? engagementValues.Average() : (double?)null,
+        MonthlyReach = reachValues.Length > 0 ? reachValues.Sum() : (double?)null,
+        Content = accountContent
+    });
+});
 app.MapGet("/api/content/{id}", (string id) => content.FirstOrDefault(c => c.Id == id) is { } item ? Results.Ok(item) : Results.NotFound());
 app.MapGet("/api/dashboard", () => new {
     Demo = true,
     TotalInstagramFollowers = accounts.Where(a => a.Platform == SocialPlatform.Instagram).Sum(a => a.Followers),
     TotalYouTubeSubscribers = accounts.Where(a => a.Platform == SocialPlatform.YouTube).Sum(a => a.Followers),
+    AverageEngagement = content.Where(c => c.EngagementRate.HasValue).Select(c => c.EngagementRate!.Value).Average(),
+    MonthlyReach = (double?)null,
     Accounts = accounts,
     TopContent = content.OrderByDescending(c => c.EngagementRate).Take(4),
     Growth = Enumerable.Range(0,30).Select(i => new MetricPoint(DateOnly.FromDateTime(DateTime.UtcNow.AddDays(i-29)).ToString("MMM d"), 1000 + i * 37 + (i % 7) * 26)),
