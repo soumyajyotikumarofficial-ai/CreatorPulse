@@ -8,6 +8,7 @@ services:
       ASPNETCORE_URLS: http://+:8080
       ASPNETCORE_ENVIRONMENT: Development
       AI_SERVICE_URL: http://ai-service:8000
+      ConnectionStrings__DefaultConnection: Data Source=/app/data/creatorpulse.db
     volumes:
       - backend-data:/app/data
   ai-service:
@@ -15,6 +16,10 @@ services:
       context: ./ai-service
       dockerfile: Dockerfile
     ports: ["8000:8000"]
+    environment:
+      AI_PROVIDER: ${AI_PROVIDER:?Set AI_PROVIDER to demo or gemini}
+      GEMINI_API_KEY: ${Gemini__ApiKey:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
   frontend:
     build:
       context: ./frontend/creatorpulse-web

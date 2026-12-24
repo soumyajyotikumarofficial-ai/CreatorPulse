@@ -1,16 +1,91 @@
 import { TestBed } from '@angular/core/testing';
-import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { provideHttpClient, withXhr } from '@angular/common/http';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AppComponent } from './app.component';
-import { describe, it, expect } from 'vitest';
 
 describe('AppComponent', () => {
-  it('creates the dashboard shell', async () => {
-    await TestBed.configureTestingModule({
-      imports: [AppComponent],
-      providers: [provideHttpClient()]
-    }).compileComponents();
+  let http: HttpTestingController;
 
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [AppComponent],
+      providers: [provideHttpClient(withXhr()), provideHttpClientTesting()]
+    });
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  function createComponent() {
     const fixture = TestBed.createComponent(AppComponent);
-    expect(fixture.componentInstance).toBeTruthy();
+    const authRequests = http.match(request => request.url.startsWith('http://localhost:5078/api/auth/'));
+    expect(authRequests).toHaveLength(2);
+    authRequests.forEach(request => {
+      if (request.request.url.endsWith('/api/auth/options')) {
+        request.flush({ demoLoginEnabled: true, googleLoginEnabled: false });
+      } else {
+        request.flush({ id: 'demo-user', email: 'demo@creatorpulse.local', displayName: 'Demo Creator' });
+      }
+    });
+
+    const initialRequests = http.match(request => request.url.startsWith('http://localhost:5078/'));
+    expect(initialRequests).toHaveLength(4);
+    initialRequests.forEach(request => {
+      if (request.request.url.includes('/api/dashboard') || request.request.url.includes('/dashboard')) {
+        request.flush({ accounts: [], totalInstagramFollowers: 0, totalYouTubeSubscribers: 0 });
+      } else if (request.request.url.endsWith('/api/content')) {
+        request.flush([]);
+      } else if (request.request.url.includes('/api/metrics/history')) {
+        request.flush({ metric: 'Published content reach', points: [] });
+      } else {
+        request.flush({ summary: 'No content evidence', recommendations: [], emergingTopics: [], sentiment: [] });
+      }
+    });
+    return fixture;
+  }
+
+  it('loads dashboard data through the backend API', () => {
+    const fixture = createComponent();
+    expect(fixture.componentInstance.authenticatedUser()?.displayName).toBe('Demo Creator');
+    expect(fixture.componentInstance.loading()).toBe(false);
+    expect(fixture.componentInstance.error()).toBe('');
+  });
+
+  it('reloads backend data with the selected date window', () => {
+    const fixture = createComponent();
+    fixture.componentInstance.setDateRange(7);
+
+    const requests = http.match(request => request.url.startsWith('http://localhost:5078/'));
+    expect(requests).toHaveLength(4);
+    expect(requests.every(request => request.request.urlWithParams.includes('fromDate='))).toBe(true);
+    requests.forEach(request => request.flush(
+      request.request.url.endsWith('/api/content') ? [] :
+        request.request.url.includes('/api/metrics/history') ? { metric: 'Published content reach', points: [] } :
+          request.request.url.includes('/api/reports/daily') ? { summary: '', recommendations: [], emergingTopics: [], sentiment: [] } :
+            { accounts: [], totalInstagramFollowers: 0, totalYouTubeSubscribers: 0 }
+    ));
+  });
+
+  it('loads a content detail by id instead of relying on the list item', () => {
+    const fixture = createComponent();
+    fixture.componentInstance.openContent({
+      id: 'ig-1',
+      accountId: 'ig-arjun',
+      platform: 'instagram',
+      title: 'Preview',
+      format: 'Reel',
+      thumbnail: '',
+      publishedAt: '2026-12-12',
+      views: null,
+      likes: null,
+      comments: null,
+      reach: null,
+      engagementRate: null,
+      topics: []
+    });
+    const request = http.expectOne('http://localhost:5078/api/content/ig-1');
+    request.flush({ id: 'ig-1', title: 'Loaded detail', platform: 'instagram' });
+    expect(fixture.componentInstance.selectedContent()?.title).toBe('Loaded detail');
   });
 });

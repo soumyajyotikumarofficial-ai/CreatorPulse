@@ -1,65 +1,112 @@
 # Progress
 
-## Status snapshot
+Last verified: 2026-12-24.
 
-Last updated: 2026-12-23. See [PROJECT_STATUS.md](docs/PROJECT_STATUS.md) for the complete handoff, issue list and continuation plan.
+## What is working locally
 
-## Completed
-- Monorepo structure
-- .NET 10 solution and clean architecture project placeholders
-- Working deterministic demo dashboard API
-- Angular standalone premium dashboard
-- Python FastAPI mock intelligence endpoint
-- Docker Compose scaffolding
-- Environment placeholder and core documentation
-- Domain entities and nullable metric snapshots for unavailable platform values
-- Simulated Instagram and YouTube provider registrations
-- EF Core SQLite DbContext and unique account/content indexes
-- Internal .NET-to-AI intelligence endpoint
-- Python structured output tests
-- Package and baseline build defect fixes
-- Stable .NET 10 SDK pin at 10.0.405
-- EF Core SQLite upgraded to 10.0.16; vulnerable 2.1.11 SQLite native package removed
-- Angular production build and unit test target restored
-- API-driven frontend account, content and report loading
-- Individual account dashboard endpoints and account selection
-- Loading, retry, empty and unavailable-metric states
-- .NET-to-Python internal intelligence proxy validation
-- Local browser CORS support for `localhost` and `127.0.0.1`
+The existing Angular/.NET/Python application is running in Development mode:
 
-## In progress
-- EF Core migrations
-- Live provider OAuth adapters and credential encryption
-- Authentication and account ownership enforcement
+| Service | Local URL | Verification |
+| --- | --- | --- |
+| Angular Studio | [http://localhost:4200](http://localhost:4200) | HTTP 200; opened in the browser and the demo dashboard rendered |
+| ASP.NET Core API | [http://localhost:5078](http://localhost:5078) | `/health` returned `Healthy`; cookie-authenticated dashboard returned four demo accounts |
+| Python AI service | [http://localhost:8000](http://localhost:8000) | `/health` returned `{"status":"healthy","provider":"demo"}` |
 
-## Actual validation results (2026-12-23)
-- .NET SDK: 10.0.405 stable (pinned by `global.json`)
-- `dotnet restore backend/CreatorPulse.slnx --force-evaluate`: passed
-- `dotnet test backend/CreatorPulse.slnx --no-restore`: 6 tests passed (2 unit, 4 integration)
-- NuGet vulnerable package scan: no vulnerable packages detected
-- Angular `npm ci`: passed; 422 initial packages restored
-- Angular `npm run build`: passed
-- Angular `npm test`: 1 test file passed
-- Python `python -m pytest -q`: 4 tests passed
-- Docker Compose configuration: valid
-- Local .NET API: healthy on `http://localhost:5078`
-- Local Python AI service: healthy on `http://localhost:8000`
-- Local Angular app: served on `http://127.0.0.1:4200`
-- .NET-to-Python intelligence call: passed with a mock structured response
-- Dashboard and individual account HTTP endpoints: passed
+Use **Continue with demo workspace** on the Studio sign-in page. The demo is
+explicitly labeled and does not connect to Instagram or YouTube. The current
+browser session is signed into the demo workspace and can be reopened at
+[http://localhost:4200](http://localhost:4200).
 
-## Blockers
-- No workspace originally open; project created at C:\Users\soumy\CreatorPulseAI
-- Live credentials intentionally absent
-- Live provider credentials are intentionally absent
-- Live OAuth, account synchronization and persistent migration history remain separate milestones
-- Authentication and account ownership are not implemented
-- Frontend npm audit reports 18 remaining dependency advisories; no force-upgrade was applied without compatibility validation
-- Docker Desktop Linux engine is unavailable, so Compose runtime startup was not possible
+Verified in the running application:
 
-## Immediate next steps
-1. Implement EF Core migrations and persistent demo history.
-2. Add authentication, account ownership and credential encryption.
-3. Complete live provider adapters and synchronization.
-4. Add Docker runtime validation once Docker Desktop is available.
-5. Complete RAG/LangGraph workflows, scheduling and live report generation.
+- Cookie-based demo sign-in, current-user lookup, and authenticated dashboard
+  data retrieval work.
+- The overview shows API-supplied account totals, published-content reach,
+  engagement, date history, recent content, and clearly labeled deterministic
+  demo analysis.
+- Selecting the Instagram account **Arjun Creates** displays its individual
+  dashboard, including the correct Instagram follower metric and its own
+  content/history.
+- Selecting the YouTube account **Arjun Tech Lab** displays its individual
+  dashboard with the correct subscriber metric; reach remains unavailable
+  because this account has no measured reach in the selected range.
+- An authenticated .NET request to
+  `/api/accounts/{id}/intelligence` reached the Python service and returned
+  validated deterministic demo output with supporting evidence.
+- The demo AI response is explicitly marked as deterministic; it is not live
+  Gemini output. Demo social metrics are simulated, not live platform data.
+
+## Completed implementation
+
+- Corrected enum JSON serialization, platform-specific follower/subscriber
+  labels, inclusive date filtering, complete platform content retrieval,
+  API-backed metric history, account-scoped reports, content details, and
+  navigation.
+- Preserved absent metrics as unavailable and added loading, empty, and error
+  handling.
+- Added SQLite persistence, EF Core migrations, repository-backed reads,
+  owner-filtered data access, and persistent demo data.
+- Added ASP.NET Core Identity registration/login, secure cookie sessions,
+  antiforgery validation for writes, logout/current-user routes, optional
+  Google sign-in wiring, and a development-only demo login.
+- API data routes now derive the owner ID from the authenticated principal.
+  Integration coverage includes unauthenticated access, antiforgery,
+  authenticated sessions, and cross-user data isolation.
+- Added explicit Python provider selection. Demo output is not silently
+  substituted for unavailable live AI; AI request/response data is validated
+  and recommendations include evidence.
+- Updated Angular to 22.3.x using the official update schematics and removed
+  npm audit advisories without `npm audit fix --force`.
+- Updated backend/frontend container definitions to stable compatible
+  versions. Compose configuration validates.
+
+## Validation results
+
+| Check | Result |
+| --- | --- |
+| Stable .NET SDK | 10.0.405 |
+| `dotnet build backend\CreatorPulse.slnx` | Passed; 0 warnings, 0 errors |
+| `dotnet test backend\CreatorPulse.slnx` | Passed; 16 tests (2 unit, 14 integration) |
+| NuGet vulnerability scan | No vulnerable packages reported |
+| Angular production build | Passed with Node 24.15.0 |
+| Angular tests | Passed; 3 tests with `--isolate=false` |
+| Python tests | Passed; 9 tests |
+| `npm audit` | 0 advisories |
+| `npm ci` | Passed; npm's Windows shim used Node 24.14.0 and emitted engine warnings |
+| Local API / AI / UI startup | Passed; all three services responded over HTTP |
+| Authenticated .NET-to-Python intelligence request | Passed with the explicit demo provider |
+| Browser demo sign-in and dashboard | Passed; overview and an individual Instagram dashboard rendered |
+| Docker Compose configuration | Passed previously with `AI_PROVIDER=demo` |
+| Docker container runtime | Not verified in this run |
+
+The machine-wide Node version is 24.14.0, below Angular 22's minimum supported
+24.15.0. The successful frontend build/tests used the available temporary
+Node 24.15.0 runtime. Vitest's isolated worker startup was intermittent; the
+serial non-isolated test run passed.
+
+## Outstanding work and limitations
+
+- Instagram and YouTube accounts/data are still simulated. Official provider
+  OAuth, API adapters backed by live responses, and synchronization are not
+  implemented or validated. No live credentials have been requested.
+- Google sign-in is registered only when both credentials are configured; it
+  was not tested without Google OAuth credentials.
+- Local email/password registration does not yet require email confirmation.
+- Social-provider credential encryption/key management is not implemented.
+  Production Data Protection key-ring persistence and deployment hardening
+  also need configuration; the local Windows Development run used the local
+  profile and DPAPI-protected keys.
+- Gemini behavior has only been tested with a mocked client. The running
+  service uses `AI_PROVIDER=demo`; no live Gemini request was made.
+- LangGraph workflows and account-isolated vector/RAG retrieval are not
+  implemented. Sentiment and audience-demand analysis from actual comments is
+  also outstanding.
+- SQLite date filtering/ordering currently happens in application memory for
+  the selected rows. This is correct for the small demo dataset, but should be
+  revisited before scaling history volume.
+- Docker runtime and end-to-end container health checks remain unverified.
+- Angular coverage is currently small (3 tests); broader CI and end-to-end
+  coverage remain needed.
+
+See [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md) for the phase-by-phase
+implementation status and next steps.

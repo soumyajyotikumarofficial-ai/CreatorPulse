@@ -1,58 +1,191 @@
-<div class="shell" [class.light]="theme()==='light'">
-  <aside class="sidebar">
-    <div class="brand"><div class="brandmark">C</div><div><b>CreatorPulse</b><span>AI Manager</span></div></div>
+<section class="auth-screen" *ngIf="authChecking()" aria-live="polite">
+  <div class="auth-check"><span class="brandmark">C</span><p>Preparing your secure workspace…</p></div>
+</section>
+
+<section class="auth-screen" *ngIf="!authChecking() && !authenticatedUser()">
+  <div class="auth-layout">
+    <aside class="auth-story">
+      <a class="auth-brand" href="/" aria-label="CreatorPulse Studio home"><span class="brandmark">C</span><span><b>CreatorPulse AI</b><small>STUDIO</small></span></a>
+      <div class="auth-story-copy">
+        <span class="eyebrow">YOUR CREATOR WORKSPACE</span>
+        <h1>Make every post<br>move you forward.</h1>
+        <p>Bring your creator data together, understand what resonates, and plan what to make next.</p>
+        <div class="auth-proof"><span class="proof-icon">✦</span><span><b>Insights grounded in your data</b><small>Clear evidence. No made-up metrics.</small></span></div>
+      </div>
+      <small class="auth-footnote">Instagram and YouTube connections are authorized separately.</small>
+    </aside>
+    <main class="auth-main">
+      <div class="auth-card">
+        <span class="eyebrow">CREATORPULSE STUDIO</span>
+        <h2>{{authMode()==='login' ? 'Welcome back' : 'Create your workspace'}}</h2>
+        <p class="auth-subtitle">{{authMode()==='login' ? 'Sign in to pick up where you left off.' : 'Start with a secure CreatorPulse account.'}}</p>
+        <div class="auth-error" *ngIf="authError()" role="alert">{{authError()}}</div>
+        <button class="google-button" *ngIf="authOptions().googleLoginEnabled" (click)="signInWithGoogle()">
+          <span class="google-mark">G</span> Continue with Google
+        </button>
+        <div class="auth-divider" *ngIf="authOptions().googleLoginEnabled"><span>or continue with email</span></div>
+        <form (submit)="$event.preventDefault(); authenticate(authMode())">
+          <label *ngIf="authMode()==='register'">Your name
+            <input autocomplete="name" [value]="authDisplayName()" (input)="authDisplayName.set($any($event.target).value)" placeholder="Creator name" required maxlength="120">
+          </label>
+          <label>Email address
+            <input type="email" autocomplete="email" [value]="authEmail()" (input)="authEmail.set($any($event.target).value)" placeholder="you@example.com" required>
+          </label>
+          <label>Password
+            <input type="password" [attr.autocomplete]="authMode()==='register'?'new-password':'current-password'" [value]="authPassword()" (input)="authPassword.set($any($event.target).value)" [attr.minlength]="authMode()==='register'?12: null" placeholder="Enter your password" required>
+          </label>
+          <small class="password-hint" *ngIf="authMode()==='register'">Use 12+ characters with uppercase, lowercase, a number and a symbol.</small>
+          <button class="auth-submit" type="submit" [disabled]="authBusy()">{{authBusy() ? 'Please wait…' : authMode()==='login' ? 'Sign in' : 'Create account'}} <span>→</span></button>
+        </form>
+        <p class="auth-switch">
+          {{authMode()==='login' ? 'New to CreatorPulse?' : 'Already have an account?'}}
+          <button (click)="setAuthMode(authMode()==='login'?'register':'login')">{{authMode()==='login' ? 'Create account' : 'Sign in'}}</button>
+        </p>
+        <button class="demo-login" *ngIf="authOptions().demoLoginEnabled" [disabled]="authBusy()" (click)="authenticate('demo')">Continue with demo workspace</button>
+        <p class="auth-legal">Signing in to CreatorPulse does not authorize access to any social account.</p>
+      </div>
+    </main>
+  </div>
+</section>
+
+<div class="shell" *ngIf="authenticatedUser() as currentUser" [class.light]="theme()==='light'" [class.collapsed]="collapsed()">
+  <aside class="sidebar" [class.mobile-open]="mobileNavOpen()">
+    <div class="brand">
+      <div class="brandmark">C</div>
+      <div class="brand-copy"><b>CreatorPulse AI</b><span>STUDIO</span></div>
+      <button class="collapse-toggle" (click)="collapsed.set(!collapsed())" aria-label="Collapse navigation">‹</button>
+    </div>
     <nav>
-      <button [class.active]="nav()==='Overview'" (click)="setNav('Overview')"><span>⌂</span> Overview</button>
-      <small>PLATFORMS</small>
-      <button (click)="setNav('Instagram')"><span class="ig">◎</span> Instagram <i>2</i></button>
-      <button (click)="setNav('YouTube')"><span class="yt">▶</span> YouTube <i>2</i></button>
-      <small>INTELLIGENCE</small>
+      <small class="nav-label">WORKSPACE</small>
+      <button [class.active]="nav()==='Overview'" (click)="setNav('Overview')" title="Overview"><span>⌂</span><b>Overview</b></button>
       <button [class.active]="nav()==='AI Manager'" (click)="setNav('AI Manager')"><span>✦</span> AI Manager</button>
-      <button (click)="setNav('Content Intelligence')"><span>▧</span> Content Intelligence</button>
-      <button (click)="setNav('Audience Intelligence')"><span>◉</span> Audience Intelligence</button>
-      <button (click)="setNav('Content Planner')"><span>▦</span> Content Planner</button>
-      <button (click)="setNav('Reports')"><span>▤</span> Reports</button>
-      <small>MANAGE</small>
-      <button (click)="setNav('Connected Accounts')"><span>⊞</span> Connected Accounts</button>
-      <button (click)="setNav('Settings')"><span>⚙</span> Settings</button>
+      <button [class.active]="nav()==='Content Intelligence'" (click)="setNav('Content Intelligence')"><span>▧</span> Content Library</button>
+      <button [class.active]="nav()==='Audience Intelligence'" (click)="setNav('Audience Intelligence')"><span>◉</span> Audience Intelligence</button>
+      <button [class.active]="nav()==='Content Planner'" (click)="setNav('Content Planner')"><span>▦</span> Content Planner</button>
+      <button [class.active]="nav()==='Reports'" (click)="setNav('Reports')"><span>▤</span> Reports</button>
+      <small class="nav-label">SOCIAL ACCOUNTS</small>
+      <button [class.active]="nav()==='Instagram'" (click)="setNav('Instagram')" title="Instagram"><span class="ig">◎</span><b>Instagram</b><i>{{instagramAccountCount()}}</i></button>
+      <button [class.active]="nav()==='YouTube'" (click)="setNav('YouTube')" title="YouTube"><span class="yt">▶</span><b>YouTube</b><i>{{youtubeAccountCount()}}</i></button>
+      <button [class.active]="nav()==='Connected Accounts'" (click)="setNav('Connected Accounts')"><span>⊞</span> Connect accounts</button>
+      <small class="nav-label">PREFERENCES</small>
+      <button [class.active]="nav()==='Settings'" (click)="setNav('Settings')"><span>⚙</span> Settings</button>
     </nav>
-    <div class="profile"><img src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100"><div><b>Demo Creator</b><span>Creator plan</span></div><button (click)="toggleTheme()">◐</button></div>
+    <div class="profile">
+      <div class="profile-avatar">{{currentUser.displayName.charAt(0).toUpperCase()}}</div>
+      <div class="profile-copy"><b>{{currentUser.displayName}}</b><span>{{isDemo()?'Demo workspace':currentUser.email}}</span></div>
+      <button class="profile-menu" (click)="logout()" title="Sign out" aria-label="Sign out">↪</button>
+    </div>
   </aside>
 
   <main>
     <header>
-      <div><p class="eyebrow">MONDAY, DECEMBER 19</p><h1>Good morning, Arjun <span>👋</span></h1></div>
-      <div class="header-actions"><span class="demo">● DEMO DATA</span><button class="icon-btn" title="Notifications">◷</button><button class="icon-btn" title="AI status">◉</button><button class="sync" [disabled]="syncing()" (click)="syncAll()">{{syncing()?'Syncing…':'↻ Sync all'}}</button></div>
+      <button class="mobile-menu" (click)="mobileNavOpen.set(!mobileNavOpen())" aria-label="Toggle navigation">☰</button>
+      <div><p class="eyebrow">{{selectedAccount()?.name || (nav()==='Overview' ? 'CREATOR ANALYTICS' : nav() | uppercase)}}</p><h1>{{nav()==='Overview' ? greeting() : nav()}} <span *ngIf="selectedAccount()">· {{selectedAccount()?.handle}}</span></h1></div>
+      <div class="header-actions"><span class="demo" *ngIf="isDemo()">● DEMO DATA</span><button class="icon-btn" (click)="toggleTheme()" title="Toggle theme" aria-label="Toggle theme">◐</button><button class="sync" [disabled]="syncing()" (click)="syncAll()">{{syncing()?'Working…':'↻ Sync all'}}</button></div>
     </header>
 
-    <section class="controls"><button class="account-picker" (click)="selectAccount('all')"><span>{{selected()==='all'?'All accounts':'Selected account'}}</span><b>⌄</b></button><div class="account-avatars"><button *ngFor="let a of accounts()" (click)="selectAccount(a.id)" [title]="a.name"><img [src]="a.profileImage"></button></div><button class="range" (click)="setDateRange(dateRange()==='Last 30 days'?'Last 7 days':'Last 30 days')">▣ {{dateRange()}} <b>⌄</b></button></section>
+    <section class="controls">
+      <button class="account-picker" (click)="selectAccount('all')"><span>{{selectedAccount()?.name || 'All accounts'}}</span><b>⌄</b></button>
+      <div class="account-avatars"><button *ngFor="let a of accounts()" (click)="selectAccount(a.id)" [title]="a.name"><img [src]="a.profileImage" [alt]="a.name"></button></div>
+      <label class="range">Date range
+        <select [value]="dateRange()" (change)="setDateRange(+$any($event.target).value)">
+          <option value="7">Last 7 days</option>
+          <option value="30">Last 30 days</option>
+          <option value="90">Last 90 days</option>
+        </select>
+      </label>
+    </section>
     <div class="notice" *ngIf="notice()">{{notice()}}</div>
-    <section class="panel state" *ngIf="nav()!=='Overview' && nav()!=='Instagram' && nav()!=='YouTube'">
-      {{nav()}} is available in this demo through its API-backed dashboard state. Detailed navigation will be enabled when live account data is connected.
-    </section>
-    <section class="panel state" *ngIf="loading()">Loading dashboard data…</section>
+
+    <section class="panel state" *ngIf="loading()">Loading {{nav() | lowercase}} data…</section>
     <section class="panel state error" *ngIf="!loading() && error()">{{error()}} <button (click)="loadDashboard()">Retry</button></section>
-    <section class="panel state" *ngIf="!loading() && !error() && filteredContent().length===0">No content is available for this view.</section>
+    <section class="panel state" *ngIf="!loading() && !error() && filteredContent().length===0 && nav()!=='Settings'">No content is available for this view or date range.</section>
 
-    <section class="metrics" *ngIf="!loading() && !error()">
-      <article><div class="metric-icon pink">◎</div><div><p>Instagram followers</p><h2>{{compact(overview()?.totalInstagramFollowers ?? overview()?.followers ?? null)}}</h2><small>API value</small></div></article>
-      <article><div class="metric-icon red">▶</div><div><p>YouTube subscribers</p><h2>{{compact(overview()?.totalYouTubeSubscribers ?? null)}}</h2><small>API value</small></div></article>
-      <article><div class="metric-icon violet">◉</div><div><p>Monthly reach</p><h2>{{compact(overview()?.monthlyReach ?? null)}}</h2><small>Unavailable without live API</small></div></article>
-      <article><div class="metric-icon amber">↗</div><div><p>Avg. engagement</p><h2>{{percentage(overview()?.averageEngagement ?? null)}}</h2><small>API value</small></div></article>
-    </section>
+    <ng-container *ngIf="!loading() && !error()">
+      <section class="metrics" *ngIf="nav()==='Overview' || nav()==='Instagram' || nav()==='YouTube'">
+        <article *ngIf="selectedAccount()"><div class="metric-icon pink">◎</div><div><p>{{selectedPlatform()==='youtube'?'YouTube subscribers':'Instagram followers'}}</p><h2>{{compact(selectedPlatform()==='youtube' ? $safeNavigationMigration(overview()?.subscribers) : $safeNavigationMigration(overview()?.followers))}}</h2><small>Account metric</small></div></article>
+        <article *ngIf="!selectedAccount()"><div class="metric-icon pink">◎</div><div><p>Instagram followers</p><h2>{{compact($safeNavigationMigration(overview()?.totalInstagramFollowers))}}</h2><small>Demo account totals</small></div></article>
+        <article *ngIf="!selectedAccount()"><div class="metric-icon red">▶</div><div><p>YouTube subscribers</p><h2>{{compact($safeNavigationMigration(overview()?.totalYouTubeSubscribers))}}</h2><small>Demo account totals</small></div></article>
+        <article><div class="metric-icon violet">◉</div><div><p>Published content reach</p><h2>{{compact($safeNavigationMigration(overview()?.monthlyReach))}}</h2><small>Available data in selected range</small></div></article>
+        <article><div class="metric-icon amber">↗</div><div><p>Average engagement</p><h2>{{percentage($safeNavigationMigration(overview()?.averageEngagement))}}</h2><small>Measured content in range</small></div></article>
+      </section>
 
-    <section class="grid-main">
-      <article class="panel growth"><div class="panel-head"><div><p>GROWTH</p><h3>Audience growth</h3></div><div class="legend"><span class="pink-dot">Instagram</span><span class="red-dot">YouTube</span></div></div><div class="chart"><div class="gridlines"></div><svg viewBox="0 0 700 180" preserveAspectRatio="none"><defs><linearGradient id="ig" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a855f7" stop-opacity=".35"/><stop offset="1" stop-color="#a855f7" stop-opacity="0"/></linearGradient></defs><path d="M0 150 C90 145,100 125,170 128 S250 110,300 112 S390 82,450 90 S540 45,700 32 L700 180 L0 180Z" fill="url(#ig)"/><path d="M0 150 C90 145,100 125,170 128 S250 110,300 112 S390 82,450 90 S540 45,700 32" fill="none" stroke="#b36bf4" stroke-width="3"/><path d="M0 160 C100 158,130 150,190 145 S310 128,370 130 S470 105,520 112 S620 75,700 68" fill="none" stroke="#ff5f67" stroke-width="3"/></svg><div class="axis"><span>Nov 21</span><span>Nov 28</span><span>Dec 5</span><span>Dec 12</span><span>Dec 19</span></div></div></article>
+      <section class="grid-main" *ngIf="nav()==='Overview' || nav()==='Instagram' || nav()==='YouTube'">
+        <article class="panel growth">
+          <div class="panel-head"><div><p>CONTENT METRICS</p><h3>Published content reach</h3></div><span class="legend">{{history().length}} date points · API data</span></div>
+          <div class="chart" *ngIf="history().length">
+            <div class="gridlines"></div>
+            <svg viewBox="0 0 700 180" preserveAspectRatio="none" role="img" aria-label="Published content reach by date">
+              <path [attr.d]="historyPath()" fill="none" stroke="#a965ed" stroke-width="3" vector-effect="non-scaling-stroke"></path>
+            </svg>
+            <div class="axis"><span>{{history()[0].date}}</span><span *ngIf="history().length>1">{{history()[history().length-1].date}}</span></div>
+          </div>
+          <div class="state" *ngIf="!history().length">No reach history is available for this range.</div>
+        </article>
+        <article class="panel briefing">
+          <div class="brief-head"><div class="spark">✦</div><div><p>DEMO ANALYSIS</p><h3>Evidence summary</h3></div></div>
+          <p class="brief-copy">{{report()?.summary || 'No evidence-backed summary is available for this selection.'}}</p>
+          <div class="signal" *ngFor="let recommendation of report()?.recommendations"><span>↗</span><div><b>{{recommendation.title}}</b><p>{{recommendation.evidence}}</p></div></div>
+          <small>Generated from the selected API content only. This is deterministic demo analysis, not live AI.</small>
+        </article>
+      </section>
 
-      <article class="panel briefing"><div class="brief-head"><div class="spark">✦</div><div><p>AI MANAGER</p><h3>Daily briefing</h3></div><span>Just now</span></div><p class="brief-copy">{{report()?.summary || 'The AI briefing is unavailable.'}}</p><div class="signal" *ngIf="report()?.recommendations?.length"><span>↗</span><div><b>{{report().recommendations[0].title}}</b><p>{{report().recommendations[0].evidence}}</p></div></div><button class="brief-action" (click)="setNav('AI Manager')">View full intelligence <b>→</b></button></article>
-    </section>
+      <section class="panel content-panel" *ngIf="nav()==='Overview' || nav()==='Instagram' || nav()==='YouTube' || nav()==='Content Intelligence' || nav()==='Content Planner'">
+        <div class="panel-head"><div><p>{{nav()==='Content Planner'?'PUBLISHED ITEMS':'CONTENT'}}</p><h3>{{nav()==='Overview'?'Recent top content':nav()==='Content Planner'?'Published content':'Content library'}}</h3></div><span>{{filteredContent().length}} items · selected range</span></div>
+        <div class="content-list">
+          <button class="content-row" *ngFor="let c of filteredContent().slice(0,nav()==='Overview'?4:filteredContent().length)" (click)="openContent(c)">
+            <img [src]="c.thumbnail" [alt]="c.title">
+            <span class="content-info"><span class="platform-tag" [class.youtube]="c.platform.toLowerCase()==='youtube'">{{platformLabel(c.platform)}}</span><b>{{c.title}}</b><small>{{c.format}} · {{c.publishedAt}}</small></span>
+            <span class="stat"><b>{{compact(c.views)}}</b><small>views</small></span>
+            <span class="stat"><b>{{compact(c.likes)}}</b><small>likes</small></span>
+            <span class="stat"><b>{{percentage(c.engagementRate)}}</b><small>engagement</small></span>
+          </button>
+        </div>
+      </section>
 
-    <section class="grid-bottom">
-      <article class="panel content-panel"><div class="panel-head"><div><p>TOP CONTENT</p><h3>What resonated</h3></div><button>View all →</button></div><div class="content-list">
-        <div class="content-row" *ngFor="let c of filteredContent().slice(0,4)"><img [src]="c.thumbnail"><div class="content-info"><span class="platform-tag" [class.youtube]="c.platform==='YouTube'">{{c.platform}}</span><b>{{c.title}}</b><small>{{c.format}} · {{c.publishedAt}}</small></div><div class="stat"><b>{{compact(c.views)}}</b><small>views</small></div><div class="stat"><b>{{compact(c.likes)}}</b><small>likes</small></div><div class="stat"><b>{{percentage(c.engagementRate)}}</b><small>engagement</small></div></div>
-      </div></article>
+      <section class="panel demand" *ngIf="nav()==='Audience Intelligence'">
+        <div class="panel-head"><div><p>CONTENT METADATA</p><h3>Topics in published content</h3></div><span>Not audience-demand estimates</span></div>
+        <div class="topic" *ngFor="let topic of report()?.emergingTopics; let i=index"><span class="topic-rank">{{(i+1)|number:'2.0-0'}}</span><div><b>{{topic}}</b><small>Appears in selected content tags</small></div></div>
+        <div class="state" *ngIf="!report()?.emergingTopics?.length">No topic tags are available in this selection.</div>
+      </section>
 
-      <article class="panel demand"><div class="panel-head"><div><p>AUDIENCE DEMAND</p><h3>Emerging topics</h3></div><button (click)="setNav('Audience Intelligence')">↗</button></div><div class="topic" *ngFor="let topic of report()?.emergingTopics?.slice(0,3); let i=index"><span class="topic-rank">{{(i+1)|number:'2.0-0'}}</span><div><b>{{topic}}</b><small>Reported in API demo briefing</small></div><em>Demo</em></div><button class="full" (click)="setNav('Audience Intelligence')">Explore audience intelligence →</button></article>
+      <section class="panel content-panel report-view" *ngIf="nav()==='AI Manager' || nav()==='Reports'">
+        <div class="panel-head"><div><p>{{nav()==='AI Manager'?'DEMO ANALYSIS':'REPORT'}}</p><h3>{{nav()==='AI Manager'?'Content-based analysis':'Selected-range report'}}</h3></div><span>Demo data</span></div>
+        <p>{{report()?.summary || 'No evidence-backed report is available for this account and date range.'}}</p>
+        <div class="topic" *ngFor="let recommendation of report()?.recommendations"><span class="topic-rank">•</span><div><b>{{recommendation.title}}</b><small>{{recommendation.action}}</small><small>Evidence: {{recommendation.evidence}}</small></div></div>
+        <div class="state">No comment samples were supplied; sentiment and audience demand are unavailable.</div>
+      </section>
+
+      <section class="panel content-panel" *ngIf="nav()==='Connected Accounts'">
+        <div class="panel-head"><div><p>ACCOUNTS</p><h3>Connected demo accounts</h3></div><span>OAuth not configured</span></div>
+        <button class="content-row" *ngFor="let a of accounts()" (click)="selectAccount(a.id)">
+          <img [src]="a.profileImage" [alt]="a.name">
+          <span class="content-info"><span class="platform-tag">{{platformLabel(a.platform)}} · {{a.mode}}</span><b>{{a.name}}</b><small>{{a.handle}}</small></span>
+          <span class="stat"><b>{{compact(a.followers)}}</b><small>{{a.platform.toLowerCase()==='youtube'?'subscribers':'followers'}}</small></span>
+        </button>
+      </section>
+
+      <section class="panel content-panel" *ngIf="nav()==='Settings'">
+        <div class="panel-head"><div><p>WORKSPACE</p><h3>Local demo settings</h3></div></div>
+        <p>Theme: {{theme()}} <button class="brief-action" (click)="toggleTheme()">Toggle theme</button></p>
+        <p>Social authentication, scheduled synchronization and live provider access are not configured.</p>
+      </section>
+    </ng-container>
+
+    <section class="detail-backdrop" *ngIf="selectedContent() || detailLoading() || detailError()" (click)="closeContent()">
+      <article class="panel detail-card" (click)="$event.stopPropagation()">
+        <button class="detail-close" (click)="closeContent()" aria-label="Close content details">×</button>
+        <p *ngIf="detailLoading()">Loading content details…</p>
+        <p class="error-text" *ngIf="detailError()">{{detailError()}}</p>
+        <ng-container *ngIf="selectedContent() as item">
+          <img class="detail-image" [src]="item.thumbnail" [alt]="item.title">
+          <span class="platform-tag" [class.youtube]="item.platform.toLowerCase()==='youtube'">{{platformLabel(item.platform)}} · {{item.format}}</span>
+          <h2>{{item.title}}</h2>
+          <p>Published {{item.publishedAt}}</p>
+          <div class="detail-stats"><span>Views: {{compact(item.views)}}</span><span>Likes: {{compact(item.likes)}}</span><span>Comments: {{compact(item.comments)}}</span><span>Reach: {{compact(item.reach)}}</span><span>Engagement: {{percentage(item.engagementRate)}}</span></div>
+          <p>Topics: {{item.topics?.length ? item.topics.join(', ') : 'Unavailable'}}</p>
+        </ng-container>
+      </article>
     </section>
   </main>
 </div>

@@ -1,21 +1,114 @@
-using CreatorPulse.Domain;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using CreatorPulse.Application;
+using CreatorPulse.API;
+using CreatorPulse.Domain;
 using CreatorPulse.Infrastructure;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.Google;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using Serilog;
 
 Log.Logger = new LoggerConfiguration().WriteTo.Console().CreateLogger();
 var builder = WebApplication.CreateBuilder(args);
 builder.Host.UseSerilog();
 builder.Services.AddControllers();
+builder.Services.ConfigureHttpJsonOptions(options =>
+{
+    options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
+});
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddHealthChecks();
-builder.Services.AddCors(o => o.AddDefaultPolicy(p => p
-    .WithOrigins("http://localhost:4200", "http://127.0.0.1:4200")
+var frontendOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
+    ?? ["http://localhost:4200", "http://127.0.0.1:4200"];
+builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
+    .WithOrigins(frontendOrigins)
     .AllowAnyHeader()
-    .AllowAnyMethod()));
+    .AllowAnyMethod()
+    .AllowCredentials()));
 builder.Services.AddDbContext<CreatorPulseDbContext>(options =>
     options.UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection") ?? "Data Source=creatorpulse.db"));
+builder.Services
+    .AddIdentityCore<CreatorPulseUser>(options =>
+    {
+        options.User.RequireUniqueEmail = true;
+        options.Password.RequiredLength = 12;
+        options.Password.RequireDigit = true;
+        options.Password.RequireLowercase = true;
+        options.Password.RequireUppercase = true;
+        options.Password.RequireNonAlphanumeric = true;
+        options.Lockout.MaxFailedAccessAttempts = 5;
+        options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
+        options.Lockout.AllowedForNewUsers = true;
+    })
+    .AddEntityFrameworkStores<CreatorPulseDbContext>()
+    .AddSignInManager()
+    .AddDefaultTokenProviders();
+builder.Services.AddAuthentication(options =>
+    {
+        options.DefaultAuthenticateScheme = IdentityConstants.ApplicationScheme;
+        options.DefaultChallengeScheme = IdentityConstants.ApplicationScheme;
+        options.DefaultSignInScheme = IdentityConstants.ExternalScheme;
+    })
+    .AddIdentityCookies();
+builder.Services.Configure<CookieAuthenticationOptions>(IdentityConstants.ApplicationScheme, options =>
+{
+    options.Cookie.Name = builder.Environment.IsDevelopment() ? "CreatorPulse" : "__Host-CreatorPulse";
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+        ? CookieSecurePolicy.SameAsRequest
+        : CookieSecurePolicy.Always;
+    options.ExpireTimeSpan = TimeSpan.FromHours(8);
+    options.SlidingExpiration = true;
+    options.Events.OnRedirectToLogin = context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        return Task.CompletedTask;
+    };
+    options.Events.OnRedirectToAccessDenied = context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return Task.CompletedTask;
+    };
+});
+var googleClientId = builder.Configuration["Authentication:Google:ClientId"];
+var googleClientSecret = builder.Configuration["Authentication:Google:ClientSecret"];
+if (!string.IsNullOrWhiteSpace(googleClientId) && !string.IsNullOrWhiteSpace(googleClientSecret))
+{
+    builder.Services.AddAuthentication()
+        .AddGoogle(GoogleDefaults.AuthenticationScheme, options =>
+        {
+            options.SignInScheme = IdentityConstants.ExternalScheme;
+            options.ClientId = googleClientId;
+            options.ClientSecret = googleClientSecret;
+            options.ClaimActions.MapJsonKey("email_verified", "email_verified");
+        });
+}
+builder.Services.AddAuthorization(options =>
+{
+    options.FallbackPolicy = new AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .Build();
+});
+builder.Services.AddAntiforgery(options =>
+{
+    options.HeaderName = "X-CSRF-TOKEN";
+    options.Cookie.Name = builder.Environment.IsDevelopment()
+        ? "CreatorPulse-CSRF"
+        : "__Host-CreatorPulse-CSRF";
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+        ? CookieSecurePolicy.SameAsRequest
+        : CookieSecurePolicy.Always;
+});
+builder.Services.AddScoped<CsrfValidationEndpointFilter>();
+builder.Services.AddScoped<ISocialDataRepository, EfSocialDataRepository>();
 builder.Services.AddSingleton<ISocialAccountProvider, SimulatedInstagramProvider>();
 builder.Services.AddSingleton<ISocialAccountProvider, SimulatedYouTubeProvider>();
 builder.Services.AddHttpClient("ai", client =>
@@ -25,94 +118,280 @@ builder.Services.AddHttpClient("ai", client =>
 });
 
 var app = builder.Build();
-app.UseCors();
-app.UseSerilogRequestLogging();
-app.MapHealthChecks("/health");
-
-var accounts = new[] {
-    new SocialAccount("ig-arjun", SocialPlatform.Instagram, "Arjun Creates", "@arjun.creates", "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=200", ConnectionStatus.Connected, 128400, "Demo"),
-    new SocialAccount("ig-food", SocialPlatform.Instagram, "Spice Story", "@spicestory", "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=200", ConnectionStatus.Connected, 86500, "Demo"),
-    new SocialAccount("yt-tech", SocialPlatform.YouTube, "Arjun Tech Lab", "@ArjunTechLab", "https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=200", ConnectionStatus.Connected, 742000, "Demo"),
-    new SocialAccount("yt-travel", SocialPlatform.YouTube, "Bengal on Wheels", "@BengalOnWheels", "https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?w=200", ConnectionStatus.Connected, 219000, "Demo")
-};
-
-var content = new[] {
-    new ContentItem("ig-1","ig-arjun",SocialPlatform.Instagram,"A cinematic 30-day creator reset","Reel","https://images.unsplash.com/photo-1516035069371-29a1b244cc32?w=800",new DateOnly(2026,12,12),28400,6200,486,84200,7.8,["creator workflow","consistency"]),
-    new ContentItem("ig-2","ig-arjun",SocialPlatform.Instagram,"My first minimalist workspace","Carousel","https://images.unsplash.com/photo-1497366754035-f200968a6e72?w=800",new DateOnly(2026,12,8),19200,4100,312,61800,6.9,["workspace","minimalism"]),
-    new ContentItem("ig-3","ig-food",SocialPlatform.Instagram,"5-minute Bengali mustard fish","Reel","https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?w=800",new DateOnly(2026,12,14),42100,9100,782,126000,9.1,["Bengali food","quick recipes"]),
-    new ContentItem("yt-1","yt-tech",SocialPlatform.YouTube,"I Built a $500 AI Creator Desk","Video","https://images.unsplash.com/photo-1498050108023-c5249f4df085?w=800",new DateOnly(2026,12,10),412000,18400,1248,0,4.6,["AI setup","budget tech"]),
-    new ContentItem("yt-2","yt-tech",SocialPlatform.YouTube,"Stop Buying These Gadgets","Short","https://images.unsplash.com/photo-1518770660439-4636190af475?w=800",new DateOnly(2026,12,15),186000,9900,681,0,5.7,["gadgets","buying guide"]),
-    new ContentItem("yt-3","yt-travel",SocialPlatform.YouTube,"A Rainy Sunday in Kolkata","Video","https://images.unsplash.com/photo-1564507592333-c60657eea523?w=800",new DateOnly(2026,12,11),298000,15200,928,0,5.4,["Kolkata","travel"])
-};
-
-app.MapGet("/api/accounts", () => accounts);
-app.MapGet("/api/accounts/{id}", (string id) => accounts.FirstOrDefault(a => a.Id == id) is { } account ? Results.Ok(account) : Results.NotFound());
-app.MapGet("/api/accounts/{id}/content", (string id) => content.Where(c => c.AccountId == id));
-app.MapGet("/api/accounts/{id}/dashboard", (string id) =>
+await using (var scope = app.Services.CreateAsyncScope())
 {
-    var account = accounts.FirstOrDefault(a => a.Id == id);
+    var dbContext = scope.ServiceProvider.GetRequiredService<CreatorPulseDbContext>();
+    await dbContext.Database.MigrateAsync();
+    await scope.ServiceProvider.GetRequiredService<ISocialDataRepository>()
+        .SeedDemoDataAsync(CancellationToken.None);
+}
+
+app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseSerilogRequestLogging();
+app.MapHealthChecks("/health").AllowAnonymous();
+app.MapAuthEndpoints();
+
+Guid CurrentUserId(ClaimsPrincipal principal) =>
+    Guid.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)
+        ? userId
+        : throw new UnauthorizedAccessException("The authenticated user identity is invalid.");
+
+bool ValidDateRange(DateOnly? fromDate, DateOnly? throughDate) =>
+    fromDate is null || throughDate is null || fromDate <= throughDate;
+
+app.MapGet("/api/accounts", async (
+    ClaimsPrincipal principal,
+    ISocialDataRepository repository,
+    CancellationToken cancellationToken) =>
+    Results.Ok(await repository.GetAccountsAsync(CurrentUserId(principal), cancellationToken)));
+app.MapGet("/api/accounts/{id}", async (
+    string id,
+    ClaimsPrincipal principal,
+    ISocialDataRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var account = await repository.GetAccountAsync(CurrentUserId(principal), id, cancellationToken);
+    return account is null ? Results.NotFound() : Results.Ok(account);
+});
+app.MapGet("/api/accounts/{id}/content", async (
+    string id,
+    DateOnly? fromDate,
+    DateOnly? throughDate,
+    ClaimsPrincipal principal,
+    ISocialDataRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (!ValidDateRange(fromDate, throughDate))
+    {
+        return Results.BadRequest("fromDate must not be later than throughDate.");
+    }
+
+    var userId = CurrentUserId(principal);
+    if (await repository.GetAccountAsync(userId, id, cancellationToken) is null)
+    {
+        return Results.NotFound();
+    }
+
+    return Results.Ok(await repository.GetContentAsync(
+        userId, id, null, fromDate, throughDate, cancellationToken));
+});
+app.MapGet("/api/accounts/{id}/dashboard", async (
+    string id,
+    DateOnly? fromDate,
+    DateOnly? throughDate,
+    ClaimsPrincipal principal,
+    ISocialDataRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (!ValidDateRange(fromDate, throughDate))
+    {
+        return Results.BadRequest("fromDate must not be later than throughDate.");
+    }
+
+    var userId = CurrentUserId(principal);
+    var account = await repository.GetAccountAsync(userId, id, cancellationToken);
     if (account is null)
     {
         return Results.NotFound();
     }
 
-    var accountContent = content.Where(c => c.AccountId == id).ToArray();
-    var engagementValues = accountContent.Where(c => c.EngagementRate.HasValue).Select(c => c.EngagementRate!.Value).ToArray();
-    var reachValues = accountContent.Where(c => c.Reach.HasValue).Select(c => c.Reach!.Value).ToArray();
-
+    var accountContent = await repository.GetContentAsync(
+        userId, id, null, fromDate, throughDate, cancellationToken);
+    var engagement = accountContent.Where(item => item.EngagementRate.HasValue)
+        .Select(item => item.EngagementRate!.Value).ToArray();
+    var reach = accountContent.Where(item => item.Reach.HasValue)
+        .Select(item => item.Reach!.Value).ToArray();
     return Results.Ok(new
     {
         Demo = account.Mode == "Demo",
         Account = account,
-        Followers = account.Followers,
-        AverageEngagement = engagementValues.Length > 0 ? engagementValues.Average() : (double?)null,
-        MonthlyReach = reachValues.Length > 0 ? reachValues.Sum() : (double?)null,
+        Followers = account.Platform == SocialPlatform.Instagram ? account.Followers : null,
+        Subscribers = account.Platform == SocialPlatform.YouTube ? account.Followers : null,
+        AverageEngagement = engagement.Length > 0 ? engagement.Average() : (double?)null,
+        MonthlyReach = reach.Length > 0 ? reach.Sum() : (double?)null,
         Content = accountContent
     });
 });
-app.MapGet("/api/content/{id}", (string id) => content.FirstOrDefault(c => c.Id == id) is { } item ? Results.Ok(item) : Results.NotFound());
-app.MapGet("/api/dashboard", () => new {
-    Demo = true,
-    TotalInstagramFollowers = accounts.Where(a => a.Platform == SocialPlatform.Instagram).Sum(a => a.Followers),
-    TotalYouTubeSubscribers = accounts.Where(a => a.Platform == SocialPlatform.YouTube).Sum(a => a.Followers),
-    AverageEngagement = content.Where(c => c.EngagementRate.HasValue).Select(c => c.EngagementRate!.Value).Average(),
-    MonthlyReach = (double?)null,
-    Accounts = accounts,
-    TopContent = content.OrderByDescending(c => c.EngagementRate).Take(4),
-    Growth = Enumerable.Range(0,30).Select(i => new MetricPoint(DateOnly.FromDateTime(DateTime.UtcNow.AddDays(i-29)).ToString("MMM d"), 1000 + i * 37 + (i % 7) * 26)),
-    Reach = Enumerable.Range(0,30).Select(i => new MetricPoint(DateOnly.FromDateTime(DateTime.UtcNow.AddDays(i-29)).ToString("MMM d"), 18000 + i * 520 + (i % 5) * 1900))
-});
-app.MapGet("/api/reports/daily", (string? accountId) => new DailyBriefing(
-    "Short-form educational content is currently outperforming general lifestyle posts. Reels and Shorts with a clear promise in the first three seconds earned the strongest sample engagement.",
-    [
-      new Recommendation("Publish the audience-requested follow-up","Create a tutorial answering 'How do you plan a creator week?'","4 related comments and 1.8× higher saves on two similar posts","High"),
-      new Recommendation("Reuse one YouTube idea as a 45-second Reel","Turn the highest-retention segment into a vertical cut with native captions","Strongest cross-format topic: practical AI setup","Medium"),
-      new Recommendation("Post within your observed morning window","Validate a 08:30–09:30 local-time slot over two weeks","Evidence is limited to 12 posts; do not treat this as a guarantee","Medium")
-    ],
-    [new CommentInsight("Positive","positive",42),new CommentInsight("Neutral","neutral",27),new CommentInsight("Negative","negative",9)],
-    ["AI creator workflow","Budget tech setup","Regional quick recipes","Rainy-day travel"]));
-app.MapPost("/api/feedback", (object feedback) => Results.Accepted($"/api/feedback/{Guid.NewGuid():N}", new { Received = true }));
-app.MapPost("/api/accounts/{id}/intelligence", async (
+app.MapGet("/api/content/{id}", async (
     string id,
-    IHttpClientFactory httpClientFactory,
+    ClaimsPrincipal principal,
+    ISocialDataRepository repository,
     CancellationToken cancellationToken) =>
 {
-    if (accounts.FirstOrDefault(account => account.Id == id) is not { } account)
+    var item = await repository.GetContentItemAsync(CurrentUserId(principal), id, cancellationToken);
+    return item is null ? Results.NotFound() : Results.Ok(item);
+});
+app.MapGet("/api/content", async (
+    string? accountId,
+    SocialPlatform? platform,
+    DateOnly? fromDate,
+    DateOnly? throughDate,
+    ClaimsPrincipal principal,
+    ISocialDataRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (!ValidDateRange(fromDate, throughDate))
+    {
+        return Results.BadRequest("fromDate must not be later than throughDate.");
+    }
+
+    var userId = CurrentUserId(principal);
+    if (accountId is not null &&
+        await repository.GetAccountAsync(userId, accountId, cancellationToken) is null)
     {
         return Results.NotFound();
     }
 
-    var accountContent = content.Where(item => item.AccountId == id).ToArray();
+    return Results.Ok(await repository.GetContentAsync(
+        userId, accountId, platform, fromDate, throughDate, cancellationToken));
+});
+app.MapGet("/api/metrics/history", async (
+    string? accountId,
+    SocialPlatform? platform,
+    DateOnly? fromDate,
+    DateOnly? throughDate,
+    ClaimsPrincipal principal,
+    ISocialDataRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (!ValidDateRange(fromDate, throughDate))
+    {
+        return Results.BadRequest("fromDate must not be later than throughDate.");
+    }
+
+    var content = await repository.GetContentAsync(
+        CurrentUserId(principal), accountId, platform, fromDate, throughDate, cancellationToken);
+    var points = content.Where(item => item.Reach.HasValue)
+        .GroupBy(item => item.PublishedAt)
+        .OrderBy(group => group.Key)
+        .Select(group => new { Date = group.Key.ToString("MMM d"), Value = group.Sum(item => item.Reach!.Value) });
+    return Results.Ok(new { Metric = "Published content reach", Points = points });
+});
+app.MapGet("/api/dashboard", async (
+    string? accountId,
+    SocialPlatform? platform,
+    DateOnly? fromDate,
+    DateOnly? throughDate,
+    ClaimsPrincipal principal,
+    ISocialDataRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (!ValidDateRange(fromDate, throughDate))
+    {
+        return Results.BadRequest("fromDate must not be later than throughDate.");
+    }
+
+    var userId = CurrentUserId(principal);
+    var accounts = await repository.GetAccountsAsync(userId, cancellationToken);
+    if (accountId is not null && accounts.All(account => account.Id != accountId))
+    {
+        return Results.NotFound();
+    }
+
+    var visibleAccounts = accounts.Where(account => platform is null || account.Platform == platform)
+        .Where(account => accountId is null || account.Id == accountId).ToArray();
+    var content = await repository.GetContentAsync(
+        userId, accountId, platform, fromDate, throughDate, cancellationToken);
+    var instagramFollowers = visibleAccounts.Where(account => account.Platform == SocialPlatform.Instagram)
+        .Select(account => account.Followers).Where(value => value.HasValue).Select(value => value!.Value).ToArray();
+    var youtubeSubscribers = visibleAccounts.Where(account => account.Platform == SocialPlatform.YouTube)
+        .Select(account => account.Followers).Where(value => value.HasValue).Select(value => value!.Value).ToArray();
+    var engagement = content.Where(item => item.EngagementRate.HasValue)
+        .Select(item => item.EngagementRate!.Value).ToArray();
+    var reach = content.Where(item => item.Reach.HasValue).Select(item => item.Reach!.Value).ToArray();
+
+    return Results.Ok(new
+    {
+        Demo = visibleAccounts.All(account => account.Mode == "Demo"),
+        TotalInstagramFollowers = instagramFollowers.Length > 0 ? instagramFollowers.Sum() : (long?)null,
+        TotalYouTubeSubscribers = youtubeSubscribers.Length > 0 ? youtubeSubscribers.Sum() : (long?)null,
+        Followers = accountId is null || visibleAccounts.First().Platform != SocialPlatform.Instagram
+            ? (long?)null
+            : visibleAccounts.First().Followers,
+        Subscribers = accountId is null || visibleAccounts.First().Platform != SocialPlatform.YouTube
+            ? (long?)null
+            : visibleAccounts.First().Followers,
+        AverageEngagement = engagement.Length > 0 ? engagement.Average() : (double?)null,
+        MonthlyReach = reach.Length > 0 ? reach.Sum() : (double?)null,
+        Accounts = visibleAccounts,
+        TopContent = content.OrderByDescending(item => item.EngagementRate).Take(4)
+    });
+});
+app.MapGet("/api/reports/daily", async (
+    string? accountId,
+    SocialPlatform? platform,
+    DateOnly? fromDate,
+    DateOnly? throughDate,
+    ClaimsPrincipal principal,
+    ISocialDataRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (!ValidDateRange(fromDate, throughDate))
+    {
+        return Results.BadRequest("fromDate must not be later than throughDate.");
+    }
+
+    var account = accountId is null
+        ? null
+        : await repository.GetAccountAsync(CurrentUserId(principal), accountId, cancellationToken);
+    if (accountId is not null && account is null)
+    {
+        return Results.NotFound();
+    }
+
+    var items = await repository.GetContentAsync(
+        CurrentUserId(principal), accountId, platform, fromDate, throughDate, cancellationToken);
+    var measured = items.Where(item => item.EngagementRate.HasValue).ToArray();
+    var topics = items.SelectMany(item => item.Topics).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    if (measured.Length == 0)
+    {
+        return Results.Ok(new DailyBriefing(
+            "There is not enough measured content in this date range to produce an evidence-backed report.",
+            [],
+            [],
+            topics));
+    }
+
+    var topItem = measured.MaxBy(item => item.EngagementRate)!;
+    var scope = account?.Name ?? platform?.ToString() ?? "all accounts";
+    return Results.Ok(new DailyBriefing(
+        $"For {scope}, {measured.Length} of {items.Count} content items have engagement data. The highest measured engagement was {topItem.EngagementRate:0.0}% for “{topItem.Title}” ({topItem.Format}). This is a descriptive sample, not a forecast.",
+        [
+            new Recommendation(
+                $"Review “{topItem.Title}”",
+                "Compare its topic and format with a future post before repeating the approach",
+                $"Highest engagement in this result set: {topItem.EngagementRate:0.0}% from {topItem.Title}",
+                "Informational")
+        ],
+        [],
+        topics));
+});
+app.MapPost("/api/feedback", (object feedback) =>
+    Results.Accepted($"/api/feedback/{Guid.NewGuid():N}", new { Received = true }))
+    .AddEndpointFilter<CsrfValidationEndpointFilter>();
+app.MapPost("/api/accounts/{id}/intelligence", async (
+    string id,
+    ClaimsPrincipal principal,
+    ISocialDataRepository repository,
+    IHttpClientFactory httpClientFactory,
+    CancellationToken cancellationToken) =>
+{
+    var userId = CurrentUserId(principal);
+    var account = await repository.GetAccountAsync(userId, id, cancellationToken);
+    if (account is null)
+    {
+        return Results.NotFound();
+    }
+
+    var accountContent = await repository.GetContentAsync(
+        userId, id, null, null, null, cancellationToken);
     var payload = new
     {
         account_id = id,
         platform = account.Platform.ToString(),
-        content = accountContent.Select(item => new
-        {
-            item.Title,
-            item.Format,
-            item.EngagementRate
-        }),
+        content = accountContent.Select(item => new { item.Title, item.Format, item.EngagementRate }),
         comments = Array.Empty<object>()
     };
 
@@ -125,9 +404,9 @@ app.MapPost("/api/accounts/{id}/intelligence", async (
             statusCode: StatusCodes.Status503ServiceUnavailable);
     }
 
-    var result = await response.Content.ReadFromJsonAsync<object>(cancellationToken);
+    var result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
     return Results.Ok(result);
-});
+}).AddEndpointFilter<CsrfValidationEndpointFilter>();
 app.Run();
 
 public partial class Program { }

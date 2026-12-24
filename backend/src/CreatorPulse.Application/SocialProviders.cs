@@ -9,6 +9,21 @@ public interface ISocialAccountProvider
     Task<IReadOnlyList<ContentItem>> GetContentAsync(string accountId, CancellationToken cancellationToken);
 }
 
+public interface ISocialDataRepository
+{
+    Task<IReadOnlyList<SocialAccount>> GetAccountsAsync(Guid userId, CancellationToken cancellationToken);
+    Task<SocialAccount?> GetAccountAsync(Guid userId, string externalId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ContentItem>> GetContentAsync(
+        Guid userId,
+        string? accountExternalId,
+        SocialPlatform? platform,
+        DateOnly? fromDate,
+        DateOnly? throughDate,
+        CancellationToken cancellationToken);
+    Task<ContentItem?> GetContentItemAsync(Guid userId, string externalId, CancellationToken cancellationToken);
+    Task SeedDemoDataAsync(CancellationToken cancellationToken);
+}
+
 public sealed class SimulatedInstagramProvider : ISocialAccountProvider
 {
     public SocialPlatform Platform => SocialPlatform.Instagram;
