@@ -8,6 +8,15 @@ services:
       ASPNETCORE_URLS: http://+:8080
       ASPNETCORE_ENVIRONMENT: Development
       AI_SERVICE_URL: http://ai-service:8000
+      AI_SERVICE_AUTH_TOKEN: ${AI_SERVICE_AUTH_TOKEN:-}
+      Authentication__Google__ClientId: ${Authentication__Google__ClientId:-}
+      Authentication__Google__ClientSecret: ${Authentication__Google__ClientSecret:-}
+      Frontend__Origin: ${Frontend__Origin:-http://localhost:4200}
+      Meta__AppId: ${Meta__AppId:-}
+      Meta__AppSecret: ${Meta__AppSecret:-}
+      Meta__InstagramRedirectUri: ${Meta__InstagramRedirectUri:-http://localhost:5078/api/providers/instagram/callback}
+      YouTube__RedirectUri: ${YouTube__RedirectUri:-http://localhost:5078/api/providers/youtube/callback}
+      DataProtection__KeysPath: /app/data/keys
       ConnectionStrings__DefaultConnection: Data Source=/app/data/creatorpulse.db
     volumes:
       - backend-data:/app/data
@@ -20,6 +29,7 @@ services:
       AI_PROVIDER: ${AI_PROVIDER:?Set AI_PROVIDER to demo or gemini}
       GEMINI_API_KEY: ${Gemini__ApiKey:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      AI_SERVICE_AUTH_TOKEN: ${AI_SERVICE_AUTH_TOKEN:-}
   frontend:
     build:
       context: ./frontend/creatorpulse-web

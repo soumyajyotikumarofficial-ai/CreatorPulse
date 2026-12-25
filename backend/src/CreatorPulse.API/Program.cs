@@ -7,6 +7,7 @@ using CreatorPulse.Infrastructure;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.Google;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
@@ -32,6 +33,14 @@ builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
     .AllowCredentials()));
 builder.Services.AddDbContext<CreatorPulseDbContext>(options =>
     options.UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection") ?? "Data Source=creatorpulse.db"));
+builder.Services.AddDataProtection()
+    .SetApplicationName("CreatorPulse");
+var dataProtectionKeysPath = builder.Configuration["DataProtection:KeysPath"];
+if (!string.IsNullOrWhiteSpace(dataProtectionKeysPath))
+{
+    builder.Services.AddDataProtection()
+        .PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeysPath));
+}
 builder.Services
     .AddIdentityCore<CreatorPulseUser>(options =>
     {
@@ -115,6 +124,9 @@ builder.Services.AddHttpClient("ai", client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["AI_SERVICE_URL"] ?? "http://localhost:8000");
     client.Timeout = TimeSpan.FromSeconds(20);
+    var internalToken = builder.Configuration["AI_SERVICE_AUTH_TOKEN"];
+    if (!string.IsNullOrWhiteSpace(internalToken))
+        client.DefaultRequestHeaders.Add("X-CreatorPulse-Internal-Token", internalToken);
 });
 
 var app = builder.Build();
@@ -132,6 +144,7 @@ app.UseAuthorization();
 app.UseSerilogRequestLogging();
 app.MapHealthChecks("/health").AllowAnonymous();
 app.MapAuthEndpoints();
+app.MapProviderEndpoints();
 
 Guid CurrentUserId(ClaimsPrincipal principal) =>
     Guid.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)
@@ -373,11 +386,15 @@ app.MapPost("/api/feedback", (object feedback) =>
     .AddEndpointFilter<CsrfValidationEndpointFilter>();
 app.MapPost("/api/accounts/{id}/intelligence", async (
     string id,
+    DateOnly? fromDate,
+    DateOnly? throughDate,
     ClaimsPrincipal principal,
     ISocialDataRepository repository,
     IHttpClientFactory httpClientFactory,
     CancellationToken cancellationToken) =>
 {
+    if (!ValidDateRange(fromDate, throughDate))
+        return Results.BadRequest("fromDate must not be later than throughDate.");
     var userId = CurrentUserId(principal);
     var account = await repository.GetAccountAsync(userId, id, cancellationToken);
     if (account is null)
@@ -386,7 +403,7 @@ app.MapPost("/api/accounts/{id}/intelligence", async (
     }
 
     var accountContent = await repository.GetContentAsync(
-        userId, id, null, null, null, cancellationToken);
+        userId, id, null, fromDate, throughDate, cancellationToken);
     var payload = new
     {
         account_id = id,
@@ -405,7 +422,24 @@ app.MapPost("/api/accounts/{id}/intelligence", async (
     }
 
     var result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
-    return Results.Ok(result);
+    using var document = JsonDocument.Parse(result.GetRawText());
+    var objectElement = document.RootElement;
+    var responseObject = new Dictionary<string, JsonElement>
+    {
+        ["provider"] = objectElement.GetProperty("provider").Clone(),
+        ["summary"] = objectElement.GetProperty("summary").Clone(),
+        ["recommendations"] = objectElement.GetProperty("recommendations").Clone(),
+        ["limitations"] = objectElement.GetProperty("limitations").Clone()
+    };
+    return Results.Ok(new
+    {
+        provider = responseObject["provider"].GetString(),
+        summary = responseObject["summary"].GetString(),
+        recommendations = responseObject["recommendations"],
+        limitations = responseObject["limitations"].EnumerateArray().Select(item => item.GetString()).Where(item => item is not null).Cast<string>().ToArray(),
+        dataSampleSize = accountContent.Count,
+        analysisTimestampUtc = DateTimeOffset.UtcNow
+    });
 }).AddEndpointFilter<CsrfValidationEndpointFilter>();
 app.Run();
 

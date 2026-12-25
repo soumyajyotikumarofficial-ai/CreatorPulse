@@ -38,6 +38,16 @@ Verified in the running application:
 
 ## Completed implementation
 
+- Standardized Google OAuth configuration and removed implicit email-address
+  account linking. Google sign-in creates only an unclaimed confirmed account;
+  existing local accounts require explicit login-link implementation.
+- Added same-origin Angular API routing through a development proxy.
+- Added ASP.NET provider authorization/callback foundations for Instagram Login
+  and separate YouTube OAuth, owner-scoped disconnection and live account
+  synchronization, plus Data Protection credential encryption.
+- Added internal AI authentication, LangGraph workflow execution, and an
+  interactive Angular AI Manager state with provider, evidence, limitations,
+  sample size and timestamp display.
 - Corrected enum JSON serialization, platform-specific follower/subscriber
   labels, inclusive date filtering, complete platform content retrieval,
   API-backed metric history, account-scoped reports, content details, and
@@ -68,21 +78,21 @@ Verified in the running application:
 | `dotnet build backend\CreatorPulse.slnx` | Passed; 0 warnings, 0 errors |
 | `dotnet test backend\CreatorPulse.slnx` | Passed; 16 tests (2 unit, 14 integration) |
 | NuGet vulnerability scan | No vulnerable packages reported |
-| Angular production build | Passed with Node 24.15.0 |
-| Angular tests | Passed; 3 tests with `--isolate=false` |
+| Angular production build | Passed with Node 24.22.3 |
+| Angular tests | Passed; 3 tests with the serial Vitest configuration |
 | Python tests | Passed; 9 tests |
 | `npm audit` | 0 advisories |
-| `npm ci` | Passed; npm's Windows shim used Node 24.14.0 and emitted engine warnings |
+| `npm ci` | Passed with Node 24.22.3 |
 | Local API / AI / UI startup | Passed; all three services responded over HTTP |
 | Authenticated .NET-to-Python intelligence request | Passed with the explicit demo provider |
 | Browser demo sign-in and dashboard | Passed; overview and an individual Instagram dashboard rendered |
 | Docker Compose configuration | Passed previously with `AI_PROVIDER=demo` |
 | Docker container runtime | Not verified in this run |
 
-The machine-wide Node version is 24.14.0, below Angular 22's minimum supported
-24.15.0. The successful frontend build/tests used the available temporary
-Node 24.15.0 runtime. Vitest's isolated worker startup was intermittent; the
-serial non-isolated test run passed.
+The machine-wide Node runtime is 24.22.3, which satisfies Angular 22's supported
+Node range (`^22.22.3 || ^24.15.0 || >=26.0.0`). Frontend tests use the
+repository Vitest configuration to run serially and avoid worker startup
+incompatibilities.
 
 ## Outstanding work and limitations
 

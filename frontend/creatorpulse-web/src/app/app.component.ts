@@ -1,6 +1,6 @@
 import { Component, computed, signal, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { HttpClient, HttpHeaders } from '@angular/common/http';
+import { HttpClient, HttpHeaders, HttpErrorResponse } from '@angular/common/http';
 import { catchError, forkJoin, of } from 'rxjs';
 
 interface SocialAccount {
@@ -64,6 +64,15 @@ interface DailyBriefing {
   sentiment: { text: string; sentiment: string; count: number }[];
 }
 
+interface AiAnalysis {
+  provider: string;
+  summary: string;
+  recommendations: { title: string; action: string; evidence: string; priority: string }[];
+  limitations: string[];
+  analysisTimestampUtc?: string;
+  dataSampleSize?: number;
+}
+
 @Component({
   selector: 'app-root',
   standalone: true,
@@ -73,7 +82,7 @@ interface DailyBriefing {
   styleUrl: '../styles.css'
 })
 export class AppComponent {
-  private readonly apiBase = 'http://localhost:5078';
+  private readonly apiBase = '';
   authOptions = signal<AuthOptions>({ demoLoginEnabled: false, googleLoginEnabled: false });
   authenticatedUser = signal<AuthenticatedUser | null>(null);
   authChecking = signal(true);
@@ -97,6 +106,9 @@ export class AppComponent {
   detailError = signal('');
   theme = signal('light');
   report = signal<DailyBriefing | null>(null);
+  aiAnalysis = signal<AiAnalysis | null>(null);
+  aiLoading = signal(false);
+  aiError = signal('');
   overview = signal<DashboardResponse | null>(null);
   nav = signal('Overview');
   syncing = signal(false);
@@ -170,9 +182,11 @@ export class AppComponent {
         this.report.set(result.report);
         this.loading.set(false);
       },
-      error: () => {
-        this.authenticatedUser.set(null);
-        this.error.set('Dashboard data could not be loaded. Confirm that the .NET API is running on port 5078.');
+      error: (failure: HttpErrorResponse) => {
+        if (failure.status === 401) this.authenticatedUser.set(null);
+        this.error.set(failure.status === 401
+          ? 'Your session has expired. Sign in again.'
+          : 'Dashboard data could not be loaded. Your session is unchanged.');
         this.loading.set(false);
       }
     });
@@ -328,12 +342,71 @@ export class AppComponent {
   }
 
   syncAll() {
-    this.syncing.set(true);
-    window.setTimeout(() => {
-      this.syncing.set(false);
+    const liveAccounts = this.accounts().filter(account => account.mode !== 'Demo');
+    if (liveAccounts.length === 0) {
       this.notice.set('Demo data is static; synchronization is unavailable in demo mode.');
       window.setTimeout(() => this.notice.set(''), 3000);
-    }, 500);
+      return;
+    }
+    this.syncing.set(true);
+    this.http.get<{ requestToken: string }>('/api/auth/csrf', { withCredentials: true }).subscribe({
+      next: csrf => {
+        const headers = new HttpHeaders({ 'X-CSRF-TOKEN': csrf.requestToken });
+        const requests = liveAccounts.map(account =>
+          this.http.post(`/api/providers/${account.platform.toLowerCase()}/${account.id}/sync`, {}, {
+            headers,
+            withCredentials: true
+          }).pipe(catchError(() => of(null))));
+        forkJoin(requests).subscribe({
+          next: () => {
+            this.syncing.set(false);
+            this.notice.set('Authorized accounts synchronized.');
+            this.loadDashboard();
+          },
+          error: () => {
+            this.syncing.set(false);
+            this.notice.set('One or more provider synchronizations failed.');
+          }
+        });
+      },
+      error: () => this.syncing.set(false)
+    });
+  }
+
+  runAiAnalysis() {
+    if (!this.selectedAccount() && this.selected() !== 'all') {
+      this.aiError.set('Select an account before running analysis.');
+      return;
+    }
+    if (this.selected() === 'all') {
+      this.aiError.set('Select an individual account for account-isolated AI analysis.');
+      return;
+    }
+    this.aiLoading.set(true);
+    this.aiError.set('');
+    this.http.get<{ requestToken: string }>('/api/auth/csrf', { withCredentials: true }).subscribe({
+      next: csrf => this.http.post<AiAnalysis>(`/api/accounts/${encodeURIComponent(this.selected())}/intelligence`, {}, {
+        headers: new HttpHeaders({ 'X-CSRF-TOKEN': csrf.requestToken }),
+        withCredentials: true
+      }).subscribe({
+        next: result => {
+          this.aiAnalysis.set({
+            ...result,
+            analysisTimestampUtc: new Date().toISOString(),
+            dataSampleSize: this.content().length
+          });
+          this.aiLoading.set(false);
+        },
+        error: () => {
+          this.aiLoading.set(false);
+          this.aiError.set('AI analysis could not be completed. Confirm Gemini or deterministic AI provider configuration.');
+        }
+      }),
+      error: () => {
+        this.aiLoading.set(false);
+        this.aiError.set('Could not establish a secure AI request.');
+      }
+    });
   }
 
   platformLabel(platform: string): string {

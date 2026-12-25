@@ -19,7 +19,7 @@ describe('AppComponent', () => {
 
   function createComponent() {
     const fixture = TestBed.createComponent(AppComponent);
-    const authRequests = http.match(request => request.url.startsWith('http://localhost:5078/api/auth/'));
+    const authRequests = http.match(request => request.url.includes('/api/auth/'));
     expect(authRequests).toHaveLength(2);
     authRequests.forEach(request => {
       if (request.request.url.endsWith('/api/auth/options')) {
@@ -29,7 +29,7 @@ describe('AppComponent', () => {
       }
     });
 
-    const initialRequests = http.match(request => request.url.startsWith('http://localhost:5078/'));
+    const initialRequests = http.match(request => request.url.includes('/api/') && !request.url.includes('/api/auth/'));
     expect(initialRequests).toHaveLength(4);
     initialRequests.forEach(request => {
       if (request.request.url.includes('/api/dashboard') || request.request.url.includes('/dashboard')) {
@@ -56,7 +56,7 @@ describe('AppComponent', () => {
     const fixture = createComponent();
     fixture.componentInstance.setDateRange(7);
 
-    const requests = http.match(request => request.url.startsWith('http://localhost:5078/'));
+    const requests = http.match(request => request.url.includes('/api/') && !request.url.includes('/api/auth/'));
     expect(requests).toHaveLength(4);
     expect(requests.every(request => request.request.urlWithParams.includes('fromDate='))).toBe(true);
     requests.forEach(request => request.flush(
@@ -84,7 +84,7 @@ describe('AppComponent', () => {
       engagementRate: null,
       topics: []
     });
-    const request = http.expectOne('http://localhost:5078/api/content/ig-1');
+    const request = http.expectOne(request => request.url.endsWith('/api/content/ig-1'));
     request.flush({ id: 'ig-1', title: 'Loaded detail', platform: 'instagram' });
     expect(fixture.componentInstance.selectedContent()?.title).toBe('Loaded detail');
   });

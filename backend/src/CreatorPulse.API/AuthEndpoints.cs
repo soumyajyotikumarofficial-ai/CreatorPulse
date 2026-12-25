@@ -158,24 +158,29 @@ public static class AuthEndpoints
             if (externalUser is null)
             {
                 var email = info.Principal.FindFirstValue(ClaimTypes.Email)!.Trim();
-                externalUser = await users.FindByEmailAsync(email);
-                if (externalUser is null)
+                // Never link by email alone. A Google login can create a new confirmed
+                // account, but an existing local account must be linked explicitly.
+                var existingUser = await users.FindByEmailAsync(email);
+                if (existingUser is not null)
                 {
-                    externalUser = new CreatorPulseUser
-                    {
-                        Id = Guid.NewGuid(),
-                        UserName = email,
-                        Email = email,
-                        EmailConfirmed = true,
-                        DisplayName = info.Principal.FindFirstValue(ClaimTypes.Name) ?? email,
-                        LockoutEnabled = true
-                    };
-                    var create = await users.CreateAsync(externalUser);
-                    if (!create.Succeeded)
-                    {
-                        await signInManager.SignOutAsync();
-                        return Results.Redirect($"{frontend}/?authError=google-sign-in-failed");
-                    }
+                    await signInManager.SignOutAsync();
+                    return Results.Redirect($"{frontend}/?authError=google-account-link-required");
+                }
+
+                externalUser = new CreatorPulseUser
+                {
+                    Id = Guid.NewGuid(),
+                    UserName = email,
+                    Email = email,
+                    EmailConfirmed = true,
+                    DisplayName = info.Principal.FindFirstValue(ClaimTypes.Name) ?? email,
+                    LockoutEnabled = true
+                };
+                var create = await users.CreateAsync(externalUser);
+                if (!create.Succeeded)
+                {
+                    await signInManager.SignOutAsync();
+                    return Results.Redirect($"{frontend}/?authError=google-sign-in-failed");
                 }
 
                 var link = await users.AddLoginAsync(externalUser, info);

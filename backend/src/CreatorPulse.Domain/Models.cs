@@ -16,24 +16,24 @@ public sealed class ConnectedSocialAccount
     public Guid UserId { get; init; }
     public string ExternalId { get; init; } = string.Empty;
     public SocialPlatform Platform { get; init; }
-    public string Name { get; init; } = string.Empty;
-    public string Handle { get; init; } = string.Empty;
-    public string ProfileImage { get; init; } = string.Empty;
-    public long? Followers { get; init; }
-    public string Mode { get; init; } = "Demo";
-    public string[] GrantedScopes { get; init; } = [];
-    public ConnectionStatus Status { get; init; }
-    public DateTimeOffset? TokenExpiresAtUtc { get; init; }
-    public DateTimeOffset? LastSyncedAtUtc { get; init; }
+    public string Name { get; set; } = string.Empty;
+    public string Handle { get; set; } = string.Empty;
+    public string ProfileImage { get; set; } = string.Empty;
+    public long? Followers { get; set; }
+    public string Mode { get; set; } = "Demo";
+    public string[] GrantedScopes { get; set; } = [];
+    public ConnectionStatus Status { get; set; }
+    public DateTimeOffset? TokenExpiresAtUtc { get; set; }
+    public DateTimeOffset? LastSyncedAtUtc { get; set; }
 }
 
 public sealed class SocialAccountCredential
 {
     public Guid Id { get; init; } = Guid.NewGuid();
     public Guid SocialAccountId { get; init; }
-    public string EncryptedAccessToken { get; init; } = string.Empty;
-    public string? EncryptedRefreshToken { get; init; }
-    public DateTimeOffset? ExpiresAtUtc { get; init; }
+    public string EncryptedAccessToken { get; set; } = string.Empty;
+    public string? EncryptedRefreshToken { get; set; }
+    public DateTimeOffset? ExpiresAtUtc { get; set; }
 }
 
 public sealed class SocialContent
@@ -66,7 +66,7 @@ public sealed class SynchronizationHistory
     public Guid Id { get; init; } = Guid.NewGuid();
     public Guid SocialAccountId { get; init; }
     public DateTimeOffset StartedAtUtc { get; init; }
-    public DateTimeOffset? CompletedAtUtc { get; init; }
-    public string Status { get; init; } = "Running";
-    public string? Error { get; init; }
+    public DateTimeOffset? CompletedAtUtc { get; set; }
+    public string Status { get; set; } = "Running";
+    public string? Error { get; set; }
 }

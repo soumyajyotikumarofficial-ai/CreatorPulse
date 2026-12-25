@@ -150,14 +150,27 @@
       </section>
 
       <section class="panel content-panel report-view" *ngIf="nav()==='AI Manager' || nav()==='Reports'">
-        <div class="panel-head"><div><p>{{nav()==='AI Manager'?'DEMO ANALYSIS':'REPORT'}}</p><h3>{{nav()==='AI Manager'?'Content-based analysis':'Selected-range report'}}</h3></div><span>Demo data</span></div>
+        <div class="panel-head"><div><p>{{nav()==='AI Manager'?'ACCOUNT INTELLIGENCE':'REPORT'}}</p><h3>{{nav()==='AI Manager'?'AI Manager':'Selected-range report'}}</h3></div><span>{{isDemo()?'Demo data':'Live account data'}}</span></div>
+        <button class="brief-action" *ngIf="nav()==='AI Manager'" (click)="runAiAnalysis()" [disabled]="aiLoading()">{{aiLoading()?'Analyzing…':'Run AI analysis'}}</button>
+        <div class="state" *ngIf="aiError()">{{aiError()}}</div>
+        <ng-container *ngIf="aiAnalysis() as ai">
+          <p><b>{{ai.provider}}</b> · {{ai.analysisTimestampUtc}}</p>
+          <p>{{ai.summary}}</p>
+          <small>Data sample size: {{ai.dataSampleSize ?? 'unavailable'}}</small>
+          <div class="topic" *ngFor="let recommendation of ai.recommendations"><span class="topic-rank">•</span><div><b>{{recommendation.title}}</b><small>{{recommendation.action}}</small><small>Evidence: {{recommendation.evidence}}</small></div></div>
+          <div class="state" *ngFor="let limitation of ai.limitations">{{limitation}}</div>
+        </ng-container>
         <p>{{report()?.summary || 'No evidence-backed report is available for this account and date range.'}}</p>
         <div class="topic" *ngFor="let recommendation of report()?.recommendations"><span class="topic-rank">•</span><div><b>{{recommendation.title}}</b><small>{{recommendation.action}}</small><small>Evidence: {{recommendation.evidence}}</small></div></div>
         <div class="state">No comment samples were supplied; sentiment and audience demand are unavailable.</div>
       </section>
 
       <section class="panel content-panel" *ngIf="nav()==='Connected Accounts'">
-        <div class="panel-head"><div><p>ACCOUNTS</p><h3>Connected demo accounts</h3></div><span>OAuth not configured</span></div>
+        <div class="panel-head"><div><p>ACCOUNTS</p><h3>Connect accounts</h3></div><span>Separate provider authorization</span></div>
+        <div class="actions">
+          <a class="brief-action" href="/api/providers/instagram/authorize">Connect Instagram</a>
+          <a class="brief-action" href="/api/providers/youtube/authorize">Connect YouTube</a>
+        </div>
         <button class="content-row" *ngFor="let a of accounts()" (click)="selectAccount(a.id)">
           <img [src]="a.profileImage" [alt]="a.name">
           <span class="content-info"><span class="platform-tag">{{platformLabel(a.platform)}} · {{a.mode}}</span><b>{{a.name}}</b><small>{{a.handle}}</small></span>

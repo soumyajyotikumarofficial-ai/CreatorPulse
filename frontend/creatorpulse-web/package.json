@@ -8,7 +8,7 @@
   "scripts": {
     "start": "ng serve",
     "build": "ng build",
-    "test": "ng test --watch=false --isolate=false"
+    "test": "ng test --watch=false"
   },
   "dependencies": {
     "@angular/common": "^22.3.4",

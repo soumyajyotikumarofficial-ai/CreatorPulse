@@ -41,6 +41,17 @@ platform data or live AI.
 
 ## Implemented
 
+- Google OAuth configuration is standardized as
+  `Authentication__Google__ClientId` / `Authentication__Google__ClientSecret`.
+  Existing local accounts are no longer linked by matching email alone.
+- Angular uses same-origin `/api` requests with a development reverse proxy.
+- Instagram and YouTube provider OAuth/callback, credential storage,
+  owner-scoped disconnection and live synchronization endpoints exist and are
+  explicitly gated by external configuration.
+- The Python service exposes a bounded LangGraph workflow and internal-token
+  authentication; the Angular AI Manager invokes the authenticated .NET
+  intelligence route.
+
 ### API, authentication, and persistence
 
 - ASP.NET Core Identity registration/login, logout, current-user lookup,
@@ -91,11 +102,11 @@ platform data or live AI.
 | .NET unit tests | Passed: 2 |
 | .NET integration tests | Passed: 14 |
 | NuGet vulnerability scan | No vulnerable packages reported |
-| Angular production build | Passed with Node 24.15.0 |
-| Angular tests | Passed: 3 using `--isolate=false` |
+| Angular production build | Passed with Node 24.22.3 |
+| Angular tests | Passed: 3 using the serial Vitest configuration |
 | Python tests | Passed: 9 |
 | `npm audit` | 0 advisories |
-| `npm ci` | Passed; machine npm shim used Node 24.14.0 and emitted engine warnings |
+| `npm ci` | Passed with Node 24.22.3 |
 | Local API, AI, and frontend | All three started and responded over HTTP |
 | Authenticated browser demo | Sign-in, overview, and individual Instagram dashboard verified |
 | .NET-to-Python API call | Passed with explicit demo provider |
@@ -104,10 +115,9 @@ platform data or live AI.
 | Live Gemini / Google / social providers | Not verified; credentials were not requested |
 
 Angular 22 requires Node `^22.22.3 || ^24.15.0 || >=26.0.0`. The machine-wide
-Node is 24.14.0, so frontend build/tests used the available temporary Node
-24.15.0 runtime. Vitest isolated worker startup timed out intermittently;
-the non-isolated serial run passed. The local Development API uses the
-Windows profile and DPAPI-protected Data Protection keys.
+Node runtime is 24.22.3. Frontend tests use a repository Vitest configuration
+with one worker to avoid intermittent fork-worker startup failures. The local
+Development API uses the Windows profile and DPAPI-protected Data Protection keys.
 
 ## Outstanding requirements and risks
 

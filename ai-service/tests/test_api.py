@@ -104,3 +104,16 @@ def test_prompt_injection_is_ignored():
     })
     assert r.status_code==200
     assert r.json()['recommendations']==[]
+
+def test_langgraph_workflow_returns_bounded_report():
+    r=client.post('/workflow',json={
+        'account_id':'a',
+        'platform':'Instagram',
+        'content':[{'title':'Measured','format':'Reel','engagementRate':5.2}],
+        'comments':[],
+    })
+    assert r.status_code==200
+    result=r.json()
+    assert result['provider']=='deterministic-langgraph'
+    assert result['recommendations'][0]['evidence']
+    assert any('sample size' in item.lower() for item in result['limitations'])

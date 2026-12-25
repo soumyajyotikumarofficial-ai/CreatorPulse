@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi import HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -8,6 +8,8 @@ import json
 import os
 import re
 import math
+from typing import TypedDict, Any
+from langgraph.graph import StateGraph, END
 
 
 app = FastAPI(title="CreatorPulse AI Service", docs_url=None, redoc_url=None)
@@ -17,6 +19,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def protect_internal_api(request: Request, call_next):
+    required_token = os.getenv("AI_SERVICE_AUTH_TOKEN", "").strip()
+    if required_token and request.url.path not in {"/health"}:
+        supplied = request.headers.get("x-creatorpulse-internal-token", "")
+        if supplied != required_token:
+            raise HTTPException(status_code=401, detail="Internal AI access is required.")
+    return await call_next(request)
 
 
 class IntelligenceRequest(BaseModel):
@@ -52,6 +64,92 @@ class GeminiIntelligenceOutput(BaseModel):
     limitations: list[str]
 
 
+class WorkflowState(TypedDict, total=False):
+    request: dict[str, Any]
+    evidence: list[dict[str, Any]]
+    performance: dict[str, Any]
+    feedback: list[dict[str, Any]]
+    recommendations: list[Recommendation]
+    report: dict[str, Any]
+
+
+def _retrieve_evidence(state: WorkflowState) -> WorkflowState:
+    request = state["request"]
+    return {**state, "evidence": request.get("content", [])}
+
+
+def _analyze_performance(state: WorkflowState) -> WorkflowState:
+    measured = []
+    for item in state.get("evidence", []):
+        value = item.get("engagementRate")
+        if value is not None and not isinstance(value, bool):
+            try:
+                parsed = float(value)
+                if math.isfinite(parsed):
+                    measured.append((item, parsed))
+            except (TypeError, ValueError):
+                pass
+    top = max(measured, key=lambda pair: pair[1]) if measured else None
+    return {**state, "performance": {
+        "top": top[0] if top else None,
+        "sampleSize": len(measured),
+    }}
+
+
+def _analyze_feedback(state: WorkflowState) -> WorkflowState:
+    request = state["request"]
+    return {**state, "feedback": request.get("comments", [])}
+
+
+def _generate_strategy(state: WorkflowState) -> WorkflowState:
+    top = state["performance"].get("top")
+    recommendations = []
+    if top:
+        recommendations.append(Recommendation(
+            title=f"Test a follow-up in {top.get('format', 'the strongest format')}",
+            action="Reuse the measured topic and publish one controlled format variation.",
+            evidence=f"Highest measured engagement in supplied evidence: {state['performance']['top'].get('title', 'Untitled')}",
+            priority="High",
+        ))
+    return {**state, "recommendations": recommendations}
+
+
+def _validate_recommendations(state: WorkflowState) -> WorkflowState:
+    valid = [item for item in state.get("recommendations", []) if item.title and item.evidence]
+    return {**state, "recommendations": valid}
+
+
+def _build_report(state: WorkflowState) -> WorkflowState:
+    sample_size = state["performance"].get("sampleSize", 0)
+    return {**state, "report": {
+        "provider": "deterministic-langgraph",
+        "summary": "Account evidence was analyzed with a bounded deterministic workflow.",
+        "recommendations": [item.model_dump() for item in state.get("recommendations", [])],
+        "limitations": [
+            f"Evidence sample size: {sample_size}",
+            "Small-data and unavailable metrics are not extrapolated",
+            "No live Gemini call is made by the deterministic workflow",
+        ],
+    }}
+
+
+workflow = StateGraph(WorkflowState)
+workflow.add_node("retrieve", _retrieve_evidence)
+workflow.add_node("performance", _analyze_performance)
+workflow.add_node("feedback", _analyze_feedback)
+workflow.add_node("strategy", _generate_strategy)
+workflow.add_node("validate", _validate_recommendations)
+workflow.add_node("report", _build_report)
+workflow.set_entry_point("retrieve")
+workflow.add_edge("retrieve", "performance")
+workflow.add_edge("performance", "feedback")
+workflow.add_edge("feedback", "strategy")
+workflow.add_edge("strategy", "validate")
+workflow.add_edge("validate", "report")
+workflow.add_edge("report", END)
+langgraph_app = workflow.compile()
+
+
 def selected_provider() -> str:
     provider = os.getenv("AI_PROVIDER", "").strip().lower()
     if provider not in {"demo", "gemini"}:
@@ -69,6 +167,25 @@ def health() -> dict:
         raise HTTPException(status_code=503, detail="Gemini is selected but GEMINI_API_KEY is not configured.")
     return {"status": "healthy", "provider": provider}
 
+
+@app.post("/workflow", response_model=IntelligenceResponse)
+def workflow(req: IntelligenceRequest) -> IntelligenceResponse:
+    result = langgraph_app.invoke({
+        "request": req.model_dump(),
+        "evidence": [],
+        "performance": {},
+        "feedback": [],
+        "recommendations": [],
+    })
+    report = result["report"]
+    return IntelligenceResponse(
+        provider=report["provider"],
+        summary=report["summary"],
+        recommendations=[
+            Recommendation(**item) for item in report["recommendations"]
+        ],
+        limitations=report["limitations"],
+    )
 
 @app.post("/intelligence", response_model=IntelligenceResponse)
 def intelligence(req: IntelligenceRequest) -> IntelligenceResponse:

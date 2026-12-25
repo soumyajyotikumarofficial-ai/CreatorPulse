@@ -12,4 +12,13 @@ Every social account belongs to an application user and every repository query m
 
 ## Live integrations
 
-Instagram and YouTube integrations remain disabled until credentials and API verification are supplied. Demo mode must never silently switch to simulated data in live mode.
+Instagram and YouTube use server-side OAuth callback endpoints with protected
+state and Data Protection-encrypted credential storage. Provider credentials
+are never returned to Angular or Python. Live mode requires provider
+credentials and authorization; demo accounts remain clearly labeled and cannot
+be synchronized as live accounts.
+
+The Python service has an internal-authenticated deterministic LangGraph
+workflow and can serve Gemini-backed `/intelligence` analysis. All AI output
+must contain evidence and limitations. Account isolation is enforced in the
+.NET API before provider or AI data is selected.
