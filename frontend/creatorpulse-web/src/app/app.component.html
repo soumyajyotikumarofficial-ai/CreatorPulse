@@ -102,6 +102,17 @@
     <section class="panel state" *ngIf="!loading() && !error() && filteredContent().length===0 && nav()!=='Settings'">No content is available for this view or date range.</section>
 
     <ng-container *ngIf="!loading() && !error()">
+      <section class="panel content-panel" *ngIf="nav()==='YouTube'">
+        <div class="panel-head"><div><p>YOUTUBE CHANNELS</p><h3>Add a YouTube account</h3></div></div>
+        <p>Connect a Google account to add its YouTube channels to this CreatorPulse workspace.</p>
+        <button class="brief-action" [disabled]="providerStatusLoading() || !providerStatus().youTubeConfigured || isDemo()" (click)="connectYouTube()">
+          {{providerStatusLoading()?'Checking Google connection…':'Connect YouTube with Google'}}
+        </button>
+        <p class="state" *ngIf="!providerStatusLoading() && !providerStatusError() && !providerStatus().youTubeConfigured">YouTube OAuth is not configured on the backend.</p>
+        <p class="state" *ngIf="isDemo()">Sign in to your personal CreatorPulse account to connect live YouTube channels.</p>
+        <p class="state error" *ngIf="providerStatusError()">{{providerStatusError()}}</p>
+      </section>
+
       <section class="metrics" *ngIf="nav()==='Overview' || nav()==='Instagram' || nav()==='YouTube'">
         <article *ngIf="selectedAccount()"><div class="metric-icon pink">◎</div><div><p>{{selectedPlatform()==='youtube'?'YouTube subscribers':'Instagram followers'}}</p><h2>{{compact(selectedPlatform()==='youtube' ? $safeNavigationMigration(overview()?.subscribers) : $safeNavigationMigration(overview()?.followers))}}</h2><small>Account metric</small></div></article>
         <article *ngIf="!selectedAccount()"><div class="metric-icon pink">◎</div><div><p>Instagram followers</p><h2>{{compact($safeNavigationMigration(overview()?.totalInstagramFollowers))}}</h2><small>Demo account totals</small></div></article>
@@ -167,10 +178,15 @@
 
       <section class="panel content-panel" *ngIf="nav()==='Connected Accounts'">
         <div class="panel-head"><div><p>ACCOUNTS</p><h3>Connect accounts</h3></div><span>Separate provider authorization</span></div>
+        <p>Connect YouTube channels from one or more Google accounts. Google lets you choose an account each time; CreatorPulse never needs your Google password.</p>
         <div class="actions">
           <a class="brief-action" href="/api/providers/instagram/authorize">Connect Instagram</a>
-          <a class="brief-action" href="/api/providers/youtube/authorize">Connect YouTube</a>
+          <button class="brief-action" [disabled]="providerStatusLoading() || !providerStatus().youTubeConfigured || isDemo()" (click)="connectYouTube()">Connect YouTube with Google</button>
         </div>
+        <p class="state" *ngIf="providerStatusLoading()">Checking YouTube OAuth configuration…</p>
+        <p class="state" *ngIf="!providerStatusLoading() && !providerStatusError() && !providerStatus().youTubeConfigured">YouTube is unavailable until Google OAuth client credentials are configured in the backend.</p>
+        <p class="state" *ngIf="isDemo()">Sign in to a personal CreatorPulse workspace to connect live YouTube channels; the shared demo workspace cannot store them.</p>
+        <p class="state error" *ngIf="providerStatusError()">{{providerStatusError()}}</p>
         <button class="content-row" *ngFor="let a of accounts()" (click)="selectAccount(a.id)">
           <img [src]="a.profileImage" [alt]="a.name">
           <span class="content-info"><span class="platform-tag">{{platformLabel(a.platform)}} · {{a.mode}}</span><b>{{a.name}}</b><small>{{a.handle}}</small></span>
@@ -181,7 +197,7 @@
       <section class="panel content-panel" *ngIf="nav()==='Settings'">
         <div class="panel-head"><div><p>WORKSPACE</p><h3>Local demo settings</h3></div></div>
         <p>Theme: {{theme()}} <button class="brief-action" (click)="toggleTheme()">Toggle theme</button></p>
-        <p>Social authentication, scheduled synchronization and live provider access are not configured.</p>
+        <p>YouTube channel connection requires Google OAuth configuration. YouTube video analytics and scheduled synchronization are not available.</p>
       </section>
     </ng-container>
 

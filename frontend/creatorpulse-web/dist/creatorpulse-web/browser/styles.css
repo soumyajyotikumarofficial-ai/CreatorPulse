@@ -1509,6 +1509,10 @@ body {
 .state button {
   background: #6944ad;
 }
+.brief-action:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
 .report-view > p {
   color: #655f71;
 }

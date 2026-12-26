@@ -3,8 +3,8 @@ namespace CreatorPulse.Domain;
 public enum SocialPlatform { Instagram, YouTube }
 public enum ConnectionStatus { Connected, ReauthorizationRequired, Disconnected }
 
-public sealed record SocialAccount(string Id, SocialPlatform Platform, string Name, string Handle, string ProfileImage, ConnectionStatus Status, long? Followers, string Mode);
-public sealed record ContentItem(string Id, string AccountId, SocialPlatform Platform, string Title, string Format, string Thumbnail, DateOnly PublishedAt, long? Views, long? Likes, long? Comments, double? Reach, double? EngagementRate, string[] Topics);
+public sealed record SocialAccount(string Id, string ExternalId, SocialPlatform Platform, string Name, string Handle, string ProfileImage, ConnectionStatus Status, long? Followers, string Mode);
+public sealed record ContentItem(string Id, string ExternalId, string AccountId, SocialPlatform Platform, string Title, string Format, string Thumbnail, DateOnly PublishedAt, long? Views, long? Likes, long? Comments, double? Reach, double? EngagementRate, string[] Topics);
 public sealed record MetricPoint(string Date, double Value);
 public sealed record CommentInsight(string Text, string Sentiment, int Count);
 public sealed record Recommendation(string Title, string Action, string Evidence, string Priority);

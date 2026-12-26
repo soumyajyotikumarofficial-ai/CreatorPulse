@@ -18,8 +18,8 @@ public static class AuthEndpoints
         auth.MapGet("/options", (IConfiguration configuration, IWebHostEnvironment environment) =>
             Results.Ok(new AuthOptionsResponse(
                 environment.IsDevelopment() && configuration.GetValue("DemoAuth:Enabled", true),
-                !string.IsNullOrWhiteSpace(configuration["Authentication:Google:ClientId"]) &&
-                !string.IsNullOrWhiteSpace(configuration["Authentication:Google:ClientSecret"]))))
+                IsConfigured(configuration["Authentication:Google:ClientId"]) &&
+                IsConfigured(configuration["Authentication:Google:ClientSecret"]))))
             .AllowAnonymous();
 
         auth.MapGet("/csrf", (HttpContext context, IAntiforgery antiforgery) =>
@@ -123,8 +123,8 @@ public static class AuthEndpoints
             IConfiguration configuration,
             HttpContext context) =>
         {
-            if (string.IsNullOrWhiteSpace(configuration["Authentication:Google:ClientId"]) ||
-                string.IsNullOrWhiteSpace(configuration["Authentication:Google:ClientSecret"]))
+            if (!IsConfigured(configuration["Authentication:Google:ClientId"]) ||
+                !IsConfigured(configuration["Authentication:Google:ClientSecret"]))
             {
                 return Results.Problem(
                     "Google sign-in is not configured.",
@@ -200,6 +200,11 @@ public static class AuthEndpoints
 
     private static AuthenticatedUserResponse ToUserResponse(CreatorPulseUser? user) =>
         new(user?.Id.ToString() ?? string.Empty, user?.Email ?? string.Empty, user?.DisplayName ?? "Creator");
+
+    private static bool IsConfigured(string? value) =>
+        !string.IsNullOrWhiteSpace(value) &&
+        !value.Contains("replace-me", StringComparison.OrdinalIgnoreCase) &&
+        !value.Contains("placeholder", StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>Indicates which sign-in options are configured for this installation.</summary>

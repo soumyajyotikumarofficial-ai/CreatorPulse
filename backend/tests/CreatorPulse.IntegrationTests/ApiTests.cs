@@ -1,12 +1,15 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
 using CreatorPulse.API;
 using CreatorPulse.Application;
 using CreatorPulse.Domain;
 using CreatorPulse.Infrastructure;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Configuration;
 using Xunit;
 
 public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
@@ -82,6 +85,47 @@ public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
         var accounts = await accountsResponse.Content.ReadFromJsonAsync<JsonElement[]>();
         Assert.NotNull(accounts);
         Assert.Empty(accounts);
+    }
+
+    [Fact]
+    public async Task YouTube_authorization_allows_choosing_a_google_account()
+    {
+        using var configuredFactory = _factory.WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration((_, configuration) =>
+                configuration.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Authentication:Google:ClientId"] = "test-client-id",
+                    ["Authentication:Google:ClientSecret"] = "test-client-secret"
+                })));
+        using var client = configuredFactory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                HandleCookies = true,
+                AllowAutoRedirect = false
+            });
+        var csrfResponse = await client.GetAsync("/api/auth/csrf");
+        var csrf = await csrfResponse.Content.ReadFromJsonAsync<CsrfTokenResponse>();
+        Assert.NotNull(csrf);
+
+        using var registrationRequest = new HttpRequestMessage(HttpMethod.Post, "/api/auth/register")
+        {
+            Content = JsonContent.Create(new RegistrationRequest(
+                $"youtube-{Guid.NewGuid():N}@example.local",
+                "GoodPass!12345",
+                "YouTube Creator"))
+        };
+        registrationRequest.Headers.Add("X-CSRF-TOKEN", csrf.RequestToken);
+        using var registrationResponse = await client.SendAsync(registrationRequest);
+        Assert.Equal(HttpStatusCode.OK, registrationResponse.StatusCode);
+
+        using var authorizationResponse = await client.GetAsync("/api/providers/youtube/authorize");
+        Assert.Equal(HttpStatusCode.Redirect, authorizationResponse.StatusCode);
+        Assert.NotNull(authorizationResponse.Headers.Location);
+        var authorizationQuery = QueryHelpers.ParseQuery(authorizationResponse.Headers.Location.Query);
+        Assert.Equal("select_account consent", authorizationQuery["prompt"].ToString());
+        Assert.Contains("https://www.googleapis.com/auth/youtube.readonly",
+            authorizationQuery["scope"].ToString());
+        Assert.Equal("S256", authorizationQuery["code_challenge_method"].ToString());
     }
 
     [Fact]

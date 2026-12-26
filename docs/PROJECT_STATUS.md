@@ -4,10 +4,10 @@ Last verified: 2026-12-24.
 
 ## Current state
 
-The local application is runnable with its existing Angular frontend,
-ASP.NET Core API, SQLite persistence, and Python AI service. The API is the
-orchestration layer; Python remains an internal specialist service. The
-development services are currently running at:
+The application uses an Angular frontend, ASP.NET Core API, SQLite
+persistence, and Python AI service. The API is the orchestration layer; Python
+remains an internal specialist service. At the last local runtime verification,
+the development services were available at:
 
 - Frontend: [http://localhost:4200](http://localhost:4200)
 - Backend: [http://localhost:5078](http://localhost:5078)
@@ -47,7 +47,10 @@ platform data or live AI.
 - Angular uses same-origin `/api` requests with a development reverse proxy.
 - Instagram and YouTube provider OAuth/callback, credential storage,
   owner-scoped disconnection and live synchronization endpoints exist and are
-  explicitly gated by external configuration.
+  explicitly gated by external configuration. YouTube OAuth discovers all
+  channel pages for each selected Google account and supports repeated Google
+  account connections into one CreatorPulse workspace. It reads live channel
+  subscriber counts and thumbnails and refreshes expired access tokens.
 - The Python service exposes a bounded LangGraph workflow and internal-token
   authentication; the Angular AI Manager invokes the authenticated .NET
   intelligence route.
@@ -124,15 +127,14 @@ Development API uses the Windows profile and DPAPI-protected Data Protection key
 ### Identity, provider security, and deployment
 
 - Local email/password registration does not require email confirmation.
-- Google OAuth requires configured client credentials and has not been
-  validated against Google.
-- Live Instagram/YouTube OAuth, provider API adapters, and synchronization are
-  not implemented. Current accounts and provider responses are simulated.
-- Social-provider credential encryption and managed key handling are not
-  implemented.
-- Production Data Protection key-ring persistence and deployment secret/key
-  management still need configuration. Local Windows Development key
-  protection is not a production container configuration.
+- Google and YouTube OAuth require configured client credentials and still
+  need end-to-end validation against the Google consent screen.
+- YouTube video/content metrics and synchronization are not implemented;
+  simulated data remains visibly labeled. Instagram live OAuth/data still
+  needs provider validation.
+- Social-provider tokens are encrypted with Data Protection. Production key
+  ring persistence and deployment secret/key management still need
+  configuration. Local Windows Development uses the local profile.
 
 ### AI intelligence
 
@@ -167,9 +169,9 @@ Development API uses the Windows profile and DPAPI-protected Data Protection key
 2. Select **Continue with demo workspace**.
 3. Use the account selector to inspect an individual account.
 
-This flow requires no external credentials. Instagram/YouTube authorization
-is separate from CreatorPulse sign-in, and live authorization is not
-implemented. The locally running services were started with Development
-configuration and `AI_PROVIDER=demo`.
+This flow requires no external credentials. Social authorization is separate
+from CreatorPulse sign-in. YouTube live authorization requires Google OAuth
+credentials; the demo workspace cannot connect live accounts. The last
+verified local run used Development configuration and `AI_PROVIDER=demo`.
 
 For development commands and provider settings, see [README.md](../README.md).

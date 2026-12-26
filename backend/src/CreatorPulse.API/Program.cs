@@ -87,7 +87,11 @@ builder.Services.Configure<CookieAuthenticationOptions>(IdentityConstants.Applic
 });
 var googleClientId = builder.Configuration["Authentication:Google:ClientId"];
 var googleClientSecret = builder.Configuration["Authentication:Google:ClientSecret"];
-if (!string.IsNullOrWhiteSpace(googleClientId) && !string.IsNullOrWhiteSpace(googleClientSecret))
+var googleConfigured = !string.IsNullOrWhiteSpace(googleClientId) &&
+                       !string.IsNullOrWhiteSpace(googleClientSecret) &&
+                       !googleClientId.Contains("replace-me", StringComparison.OrdinalIgnoreCase) &&
+                       !googleClientSecret.Contains("replace-me", StringComparison.OrdinalIgnoreCase);
+if (googleConfigured)
 {
     builder.Services.AddAuthentication()
         .AddGoogle(GoogleDefaults.AuthenticationScheme, options =>

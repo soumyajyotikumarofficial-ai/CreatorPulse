@@ -137,6 +137,7 @@ body{min-width:320px;background:#f6f5fb;color:#242239}
 .state{color:#8e8999}
 .state.error{color:#a13d47}
 .state button{background:#6944ad}
+.brief-action:disabled{opacity:.55;cursor:not-allowed}
 .report-view>p{color:#655f71}
 .detail-card h2{color:#28253a}
 .detail-stats span{background:#f4f1f8;color:#554d63}

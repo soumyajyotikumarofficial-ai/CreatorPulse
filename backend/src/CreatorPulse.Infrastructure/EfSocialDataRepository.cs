@@ -24,35 +24,41 @@ public sealed class EfSocialDataRepository(CreatorPulseDbContext dbContext) : IS
 
     public async Task<SocialAccount?> GetAccountAsync(
         Guid userId,
-        string externalId,
+        string accountId,
         CancellationToken cancellationToken)
     {
+        Guid.TryParse(accountId, out var internalId);
         var account = await dbContext.SocialAccounts.AsNoTracking()
-            .FirstOrDefaultAsync(item => item.UserId == userId && item.ExternalId == externalId, cancellationToken);
+            .FirstOrDefaultAsync(item =>
+                item.UserId == userId &&
+                (internalId != Guid.Empty ? item.Id == internalId : item.ExternalId == accountId),
+                cancellationToken);
         return account is null ? null : ToSocialAccount(account);
     }
 
     public async Task<IReadOnlyList<ContentItem>> GetContentAsync(
         Guid userId,
-        string? accountExternalId,
+        string? accountId,
         SocialPlatform? platform,
         DateOnly? fromDate,
         DateOnly? throughDate,
         CancellationToken cancellationToken)
     {
         IQueryable<SocialContent> query = dbContext.SocialContent.AsNoTracking();
-        if (accountExternalId is not null)
+        if (accountId is not null)
         {
-            var accountId = await dbContext.SocialAccounts.AsNoTracking()
-                .Where(account => account.UserId == userId && account.ExternalId == accountExternalId)
+            Guid.TryParse(accountId, out var internalId);
+            var resolvedAccountId = await dbContext.SocialAccounts.AsNoTracking()
+                .Where(account => account.UserId == userId &&
+                    (internalId != Guid.Empty ? account.Id == internalId : account.ExternalId == accountId))
                 .Select(account => (Guid?)account.Id)
                 .FirstOrDefaultAsync(cancellationToken);
-            if (accountId is null)
+            if (resolvedAccountId is null)
             {
                 return [];
             }
 
-            query = query.Where(item => item.SocialAccountId == accountId.Value);
+            query = query.Where(item => item.SocialAccountId == resolvedAccountId.Value);
         }
 
         if (platform is not null)
@@ -79,9 +85,9 @@ public sealed class EfSocialDataRepository(CreatorPulseDbContext dbContext) : IS
 
         var contentIds = storedContent.Select(item => item.Id).ToArray();
         var accountIds = storedContent.Select(item => item.SocialAccountId).Distinct().ToArray();
-        var externalAccountIds = await dbContext.SocialAccounts.AsNoTracking()
+        var storedAccounts = await dbContext.SocialAccounts.AsNoTracking()
             .Where(account => accountIds.Contains(account.Id))
-            .ToDictionaryAsync(account => account.Id, account => account.ExternalId, cancellationToken);
+            .ToDictionaryAsync(account => account.Id, account => account, cancellationToken);
         var snapshots = (await dbContext.MetricSnapshots.AsNoTracking()
             .Where(snapshot => contentIds.Contains(snapshot.SocialContentId))
             .ToArrayAsync(cancellationToken))
@@ -93,16 +99,19 @@ public sealed class EfSocialDataRepository(CreatorPulseDbContext dbContext) : IS
         return storedContent.Select(item => ToContentItem(
             item,
             latestSnapshotByContent.GetValueOrDefault(item.Id),
-            externalAccountIds[item.SocialAccountId])).ToArray();
+            storedAccounts[item.SocialAccountId])).ToArray();
     }
 
     public async Task<ContentItem?> GetContentItemAsync(
         Guid userId,
-        string externalId,
+        string contentId,
         CancellationToken cancellationToken)
     {
         var matchingContent = await GetContentAsync(userId, null, null, null, null, cancellationToken);
-        return matchingContent.FirstOrDefault(item => item.Id == externalId);
+        Guid.TryParse(contentId, out var internalId);
+        return matchingContent.FirstOrDefault(item =>
+            string.Equals(item.Id, contentId, StringComparison.OrdinalIgnoreCase) ||
+            (internalId == Guid.Empty && string.Equals(item.ExternalId, contentId, StringComparison.OrdinalIgnoreCase)));
     }
 
     public async Task SeedDemoDataAsync(CancellationToken cancellationToken)
@@ -216,11 +225,11 @@ public sealed class EfSocialDataRepository(CreatorPulseDbContext dbContext) : IS
         };
 
     private static SocialAccount ToSocialAccount(ConnectedSocialAccount account) =>
-        new(account.ExternalId, account.Platform, account.Name, account.Handle, account.ProfileImage,
+        new(account.Id.ToString(), account.ExternalId, account.Platform, account.Name, account.Handle, account.ProfileImage,
             account.Status, account.Followers, account.Mode);
 
-    private static ContentItem ToContentItem(SocialContent item, MetricSnapshot? snapshot, string accountExternalId) =>
-        new(item.ExternalId, accountExternalId, item.Platform, item.Title, item.Format, item.Thumbnail,
+    private static ContentItem ToContentItem(SocialContent item, MetricSnapshot? snapshot, ConnectedSocialAccount account) =>
+        new(item.Id.ToString(), item.ExternalId, account.Id.ToString(), item.Platform, item.Title, item.Format, item.Thumbnail,
             DateOnly.FromDateTime(item.PublishedAtUtc.UtcDateTime),
             snapshot?.Views, snapshot?.Likes, snapshot?.Comments, snapshot?.Reach, snapshot?.EngagementRate, item.Topics);
 

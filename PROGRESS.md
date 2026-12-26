@@ -44,7 +44,10 @@ Verified in the running application:
 - Added same-origin Angular API routing through a development proxy.
 - Added ASP.NET provider authorization/callback foundations for Instagram Login
   and separate YouTube OAuth, owner-scoped disconnection and live account
-  synchronization, plus Data Protection credential encryption.
+  synchronization, plus Data Protection credential encryption. YouTube
+  authorization can be repeated for multiple Google accounts and paginates
+  through available channels; channel subscriber counts and images are loaded
+  live and expired Google access tokens are refreshed.
 - Added internal AI authentication, LangGraph workflow execution, and an
   interactive Angular AI Manager state with provider, evidence, limitations,
   sample size and timestamp display.
@@ -78,7 +81,7 @@ Verified in the running application:
 | `dotnet build backend\CreatorPulse.slnx` | Passed; 0 warnings, 0 errors |
 | `dotnet test backend\CreatorPulse.slnx` | Passed; 16 tests (2 unit, 14 integration) |
 | NuGet vulnerability scan | No vulnerable packages reported |
-| Angular production build | Passed with Node 24.22.3 |
+| Angular production build | Passed with Node 24.22.3 |  
 | Angular tests | Passed; 3 tests with the serial Vitest configuration |
 | Python tests | Passed; 9 tests |
 | `npm audit` | 0 advisories |
@@ -96,16 +99,17 @@ incompatibilities.
 
 ## Outstanding work and limitations
 
-- Instagram and YouTube accounts/data are still simulated. Official provider
-  OAuth, API adapters backed by live responses, and synchronization are not
-  implemented or validated. No live credentials have been requested.
+- Google/YouTube OAuth has not been validated against real provider credentials.
+  YouTube channel connection and subscriber synchronization are implemented;
+  YouTube video/content analytics and Instagram live data remain outstanding.
+  Demo accounts remain simulated and visibly labeled.
 - Google sign-in is registered only when both credentials are configured; it
   was not tested without Google OAuth credentials.
 - Local email/password registration does not yet require email confirmation.
-- Social-provider credential encryption/key management is not implemented.
-  Production Data Protection key-ring persistence and deployment hardening
-  also need configuration; the local Windows Development run used the local
-  profile and DPAPI-protected keys.
+- Social-provider tokens use Data Protection encryption. Production Data
+  Protection key-ring persistence and deployment hardening          still need
+  configuration; the local Windows Development run used the local profile and
+  DPAPI-protected keys.
 - Gemini behavior has only been tested with a mocked client. The running
   service uses `AI_PROVIDER=demo`; no live Gemini request was made.
 - LangGraph workflows and account-isolated vector/RAG retrieval are not

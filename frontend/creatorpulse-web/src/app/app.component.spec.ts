@@ -30,9 +30,11 @@ describe('AppComponent', () => {
     });
 
     const initialRequests = http.match(request => request.url.includes('/api/') && !request.url.includes('/api/auth/'));
-    expect(initialRequests).toHaveLength(4);
+    expect(initialRequests).toHaveLength(5);
     initialRequests.forEach(request => {
-      if (request.request.url.includes('/api/dashboard') || request.request.url.includes('/dashboard')) {
+      if (request.request.url.endsWith('/api/providers/status')) {
+        request.flush({ youTubeConfigured: true });
+      } else if (request.request.url.includes('/api/dashboard') || request.request.url.includes('/dashboard')) {
         request.flush({ accounts: [], totalInstagramFollowers: 0, totalYouTubeSubscribers: 0 });
       } else if (request.request.url.endsWith('/api/content')) {
         request.flush([]);
@@ -48,8 +50,19 @@ describe('AppComponent', () => {
   it('loads dashboard data through the backend API', () => {
     const fixture = createComponent();
     expect(fixture.componentInstance.authenticatedUser()?.displayName).toBe('Demo Creator');
+    expect(fixture.componentInstance.providerStatus().youTubeConfigured).toBe(true);
     expect(fixture.componentInstance.loading()).toBe(false);
     expect(fixture.componentInstance.error()).toBe('');
+  });
+
+  it('shows an enabled YouTube connection action in the YouTube section when OAuth is configured', () => {
+    const fixture = createComponent();
+    fixture.componentInstance.setNav('YouTube');
+    fixture.detectChanges();
+
+    const button = fixture.nativeElement.querySelector('.content-panel button.brief-action') as HTMLButtonElement;
+    expect(button.textContent).toContain('Connect YouTube with Google');
+    expect(button.disabled).toBe(false);
   });
 
   it('reloads backend data with the selected date window', () => {

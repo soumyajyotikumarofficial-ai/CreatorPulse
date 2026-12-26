@@ -40,6 +40,10 @@ interface AuthOptions {
   googleLoginEnabled: boolean;
 }
 
+interface ProviderStatus {
+  youTubeConfigured: boolean;
+}
+
 interface AuthenticatedUser {
   id: string;
   email: string;
@@ -92,6 +96,9 @@ export class AppComponent {
   authDisplayName = signal('');
   authBusy = signal(false);
   authError = signal('');
+  providerStatus = signal<ProviderStatus>({ youTubeConfigured: false });
+  providerStatusLoading = signal(true);
+  providerStatusError = signal('');
   collapsed = signal(false);
   mobileNavOpen = signal(false);
   dateRange = signal(30);
@@ -146,6 +153,7 @@ export class AppComponent {
   });
 
   constructor(private readonly http: HttpClient) {
+    this.readProviderRedirectResult();
     this.checkAuthentication();
   }
 
@@ -202,7 +210,10 @@ export class AppComponent {
         this.authOptions.set(options);
         this.authenticatedUser.set(user);
         this.authChecking.set(false);
-        if (user) this.loadDashboard();
+        if (user) {
+          this.loadDashboard();
+          this.loadProviderStatus();
+        }
       },
       error: () => {
         this.authChecking.set(false);
@@ -240,6 +251,7 @@ export class AppComponent {
               this.authPassword.set('');
               this.error.set('');
               this.loadDashboard();
+              this.loadProviderStatus();
             },
             error: () => {
               this.authBusy.set(false);
@@ -260,6 +272,49 @@ export class AppComponent {
 
   signInWithGoogle() {
     window.location.assign(`${this.apiBase}/api/auth/google`);
+  }
+
+  connectYouTube() {
+    if (!this.providerStatus().youTubeConfigured || this.isDemo()) return;
+    window.location.assign(`${this.apiBase}/api/providers/youtube/authorize`);
+  }
+
+  private loadProviderStatus() {
+    this.providerStatusLoading.set(true);
+    this.providerStatusError.set('');
+    this.http.get<ProviderStatus>(`${this.apiBase}/api/providers/status`).subscribe({
+      next: status => {
+        this.providerStatus.set(status);
+        this.providerStatusLoading.set(false);
+      },
+      error: () => {
+        this.providerStatusError.set('YouTube connection status could not be checked. Retry after the API is available.');
+        this.providerStatusLoading.set(false);
+      }
+    });
+  }
+
+  private readProviderRedirectResult() {
+    const query = new URLSearchParams(window.location.search);
+    const provider = query.get('providerConnected');
+    const error = query.get('providerError');
+
+    if (provider?.toLowerCase() === 'youtube') {
+      const channels = Number(query.get('channels'));
+      this.notice.set(Number.isSafeInteger(channels) && channels > 0
+        ? `Connected or refreshed ${channels} YouTube channel${channels === 1 ? '' : 's'}.`
+        : 'Google authorization completed, but no YouTube channels were returned.');
+    } else if (provider) {
+      this.notice.set(`${this.platformLabel(provider)} connected successfully.`);
+    } else if (error) {
+      this.notice.set(error === 'authorization-denied'
+        ? 'Google authorization was cancelled or denied.'
+        : 'YouTube could not be connected. Check the Google OAuth setup and try again.');
+    } else {
+      return;
+    }
+
+    window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
   }
 
   logout() {
@@ -358,9 +413,13 @@ export class AppComponent {
             withCredentials: true
           }).pipe(catchError(() => of(null))));
         forkJoin(requests).subscribe({
-          next: () => {
+          next: results => {
             this.syncing.set(false);
-            this.notice.set('Authorized accounts synchronized.');
+            const successes = results.filter(result => result !== null).length;
+            const failures = results.length - successes;
+            this.notice.set(failures === 0
+              ? `${successes} account${successes === 1 ? '' : 's'} synchronized successfully.`
+              : `${successes} succeeded; ${failures} failed. Reauthorize failed accounts.`);
             this.loadDashboard();
           },
           error: () => {
@@ -390,11 +449,7 @@ export class AppComponent {
         withCredentials: true
       }).subscribe({
         next: result => {
-          this.aiAnalysis.set({
-            ...result,
-            analysisTimestampUtc: new Date().toISOString(),
-            dataSampleSize: this.content().length
-          });
+          this.aiAnalysis.set(result);
           this.aiLoading.set(false);
         },
         error: () => {
