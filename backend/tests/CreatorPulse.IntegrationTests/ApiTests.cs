@@ -68,7 +68,7 @@ public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
             Content = JsonContent.Create(new RegistrationRequest(
                 $"creator-{Guid.NewGuid():N}@example.local",
                 "GoodPass!12345",
-                "New Creator"))
+                "New Creator", "GoodPass!12345"))
         };
         request.Headers.Add("X-CSRF-TOKEN", csrf.RequestToken);
         using var registerResponse = await client.SendAsync(request);
@@ -94,8 +94,8 @@ public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
             builder.ConfigureAppConfiguration((_, configuration) =>
                 configuration.AddInMemoryCollection(new Dictionary<string, string?>
                 {
-                    ["Authentication:Google:ClientId"] = "test-client-id",
-                    ["Authentication:Google:ClientSecret"] = "test-client-secret"
+                    ["YouTube:ClientId"] = "test-client-id",
+                    ["YouTube:ClientSecret"] = "test-client-secret"
                 })));
         using var client = configuredFactory.CreateClient(
             new WebApplicationFactoryClientOptions
@@ -112,7 +112,7 @@ public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
             Content = JsonContent.Create(new RegistrationRequest(
                 $"youtube-{Guid.NewGuid():N}@example.local",
                 "GoodPass!12345",
-                "YouTube Creator"))
+                "YouTube Creator", "GoodPass!12345"))
         };
         registrationRequest.Headers.Add("X-CSRF-TOKEN", csrf.RequestToken);
         using var registrationResponse = await client.SendAsync(registrationRequest);
@@ -125,6 +125,8 @@ public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.Equal("select_account consent", authorizationQuery["prompt"].ToString());
         Assert.Contains("https://www.googleapis.com/auth/youtube.readonly",
             authorizationQuery["scope"].ToString());
+        Assert.Contains("yt-analytics.readonly", authorizationQuery["scope"].ToString());
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/auth/google")).StatusCode);
         Assert.Equal("S256", authorizationQuery["code_challenge_method"].ToString());
     }
 
@@ -237,7 +239,8 @@ public sealed class ApiTests : IClassFixture<WebApplicationFactory<Program>>
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         using var contentJson=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.Single(contentJson.RootElement.EnumerateArray());
-        Assert.Equal("ig-1",contentJson.RootElement[0].GetProperty("id").GetString());
+        Assert.True(Guid.TryParse(contentJson.RootElement[0].GetProperty("id").GetString(), out _));
+        Assert.Equal("ig-1", contentJson.RootElement[0].GetProperty("externalId").GetString());
 
         var historyResponse=await client.GetAsync("/api/metrics/history?accountId=ig-arjun&fromDate=2026-12-12&throughDate=2026-12-14");
         using var historyJson=JsonDocument.Parse(await historyResponse.Content.ReadAsStringAsync());

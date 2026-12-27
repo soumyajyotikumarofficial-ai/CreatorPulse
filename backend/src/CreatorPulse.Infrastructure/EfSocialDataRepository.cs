@@ -226,7 +226,7 @@ public sealed class EfSocialDataRepository(CreatorPulseDbContext dbContext) : IS
 
     private static SocialAccount ToSocialAccount(ConnectedSocialAccount account) =>
         new(account.Id.ToString(), account.ExternalId, account.Platform, account.Name, account.Handle, account.ProfileImage,
-            account.Status, account.Followers, account.Mode);
+            account.Status, account.Followers, account.Mode, account.LastSyncedAtUtc);
 
     private static ContentItem ToContentItem(SocialContent item, MetricSnapshot? snapshot, ConnectedSocialAccount account) =>
         new(item.Id.ToString(), item.ExternalId, account.Id.ToString(), item.Platform, item.Title, item.Format, item.Thumbnail,

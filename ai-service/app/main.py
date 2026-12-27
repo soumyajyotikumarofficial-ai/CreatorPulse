@@ -1,6 +1,7 @@
 from fastapi import FastAPI, Request
 from fastapi import HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from secrets import compare_digest
 from pydantic import BaseModel, Field
 from google import genai
 from google.genai import types
@@ -8,30 +9,37 @@ import json
 import os
 import re
 import math
+from .memory import embed, retrieve
+from .feedback import summarize
 from typing import TypedDict, Any
 from langgraph.graph import StateGraph, END
 
 
 app = FastAPI(title="CreatorPulse AI Service", docs_url=None, redoc_url=None)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:4200", "http://localhost:5078"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
 @app.middleware("http")
 async def protect_internal_api(request: Request, call_next):
     required_token = os.getenv("AI_SERVICE_AUTH_TOKEN", "").strip()
-    if required_token and request.url.path not in {"/health"}:
+    if request.url.path not in {"/health"}:
         supplied = request.headers.get("x-creatorpulse-internal-token", "")
-        if supplied != required_token:
-            raise HTTPException(status_code=401, detail="Internal AI access is required.")
+        if not required_token or not compare_digest(supplied.encode(), required_token.encode()):
+            return JSONResponse({"detail": "Internal authentication required"}, status_code=401)
     return await call_next(request)
 
 
+class CreatorNote(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+@app.post("/embed")
+def encode_note(note: CreatorNote):
+    return embed(note.text)
+
+
 class IntelligenceRequest(BaseModel):
+    notes: list[dict[str, str]] = Field(default_factory=list, max_length=50)
+    competitors: list[str] = Field(default_factory=list, max_length=20)
+    previous: dict | None = None
+    demo: bool = False
     account_id: str
     platform: str
     content: list[dict[str, object]] = Field(default_factory=list)
@@ -46,6 +54,8 @@ class Recommendation(BaseModel):
 
 
 class IntelligenceResponse(BaseModel):
+    audience: dict = Field(default_factory=dict)
+    per_item: dict = Field(default_factory=dict)
     provider: str
     summary: str
     recommendations: list[Recommendation]
@@ -60,17 +70,22 @@ class GeminiRecommendation(BaseModel):
 
 class GeminiIntelligenceOutput(BaseModel):
     summary: str = Field(min_length=1)
-    recommendations: list[GeminiRecommendation]
+    recommendations: list[GeminiRecommendation] = Field(min_length=1, max_length=6)
     limitations: list[str]
 
 
 class WorkflowState(TypedDict, total=False):
+    context: list[dict]
+    rivals: list[str]
+    signals: list[str]
     request: dict[str, Any]
     evidence: list[dict[str, Any]]
     performance: dict[str, Any]
     feedback: list[dict[str, Any]]
     recommendations: list[Recommendation]
     report: dict[str, Any]
+    generation: str
+    warning: str
 
 
 def _retrieve_evidence(state: WorkflowState) -> WorkflowState:
@@ -101,6 +116,22 @@ def _analyze_feedback(state: WorkflowState) -> WorkflowState:
     return {**state, "feedback": request.get("comments", [])}
 
 
+def _competition(state):
+    return {"rivals": state["request"].get("competitors", [])}
+
+
+def _local_topics(state):
+    from collections import Counter
+    terms = Counter()
+    for item in state["evidence"][:5]:
+        terms.update(set(w for w in re.findall(r"\w+", item.get("title","").lower()) if len(w)>4))
+    return {"signals": [word for word, count in sorted(terms.items()) if count >= 2][:3]}
+
+
+def _history(state):
+    return {"context": retrieve(state["request"])}
+
+
 def _generate_strategy(state: WorkflowState) -> WorkflowState:
     top = state["performance"].get("top")
     recommendations = []
@@ -111,7 +142,86 @@ def _generate_strategy(state: WorkflowState) -> WorkflowState:
             evidence=f"Highest measured engagement in supplied evidence: {state['performance']['top'].get('title', 'Untitled')}",
             priority="High",
         ))
+    elif state["evidence"]:
+        rows = state["evidence"]
+        metric = next((key for key in ("views", "likes") if any(isinstance(r.get(key), int) for r in rows)), None)
+        if metric:
+            measured = [r for r in rows if isinstance(r.get(metric), int)]
+            best = max(measured, key=lambda r: r[metric])
+            recommendations.append(Recommendation(
+                title="Explore a follow-up",
+                action=f"Try another {best.get('format', 'post')} with a new opening question. Compare {metric} after equal time windows.",
+                evidence=f"{best.get('title', 'Untitled')} had {best[metric]} {metric}, highest among {len(measured)} measured items.",
+                priority="Exploratory"))
+    if not recommendations:
+        recommendations.append(Recommendation(title="Establish a baseline",priority="Exploratory",
+            action="Try two comparable posts with different opening questions. Review them after equal time windows.",
+            evidence="Insufficient measured performance in this account sample."))
+    if state["signals"]:
+        subject = state["signals"][0]
+        recommendations.append(Recommendation(title=f"What surprised me about {subject}",
+            action="Test this opening in a short demonstration, then ask for a counterexample.",
+            evidence=f"The term {subject} appears in multiple recent titles on this account. This is a local topic only.",
+            priority="Exploratory"))
+    audience = summarize(state["feedback"])
+    if audience["questions"]:
+        question = audience["questions"][0]
+        recommendations.append(Recommendation(title="Answer a viewer question", priority="Medium",
+            action="Paraphrase the question in your own words and demonstrate one answer.",
+            evidence=f"Question in {question['count']} of {audience['sample']} sampled comments: {question['text']}"))
+    if state["rivals"]:
+        recommendations.append(Recommendation(title="Try an independent perspective",priority="Exploratory",
+            action="Compare your own experience with the topic of a recent watchlist upload. Use an original example.",
+            evidence=f"Latest public watchlist title: {state['rivals'][0][:140]}"))
+    for note in state["context"][:1]:
+        recommendations.append(Recommendation(title="Revisit a creator note",priority="Exploratory",
+            action="Compare this saved idea with your latest posts. Test one variation if it still fits your goals.",
+            evidence=f"Creator note {note['id']}: {note['text'][:180]}"))
+    previous = state["request"].get("previous") or {}
+    prior = {item["title"] for item in previous.get("recommendations", [])}
+    recommendations.sort(key=lambda r: r.title in prior)
     return {**state, "recommendations": recommendations}
+
+
+def _gemini(prompt):
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not key:
+        raise HTTPException(503, "Gemini is not configured.")
+    model = os.getenv("GEMINI_MODEL", "").strip()
+    if not model:
+        raise HTTPException(503, "Set GEMINI_MODEL.")
+    try:
+        options = types.HttpOptions(timeout=10000, retry_options=types.HttpRetryOptions(attempts=1))
+        with genai.Client(api_key=key, http_options=options) as client:
+            client.models.get(model=model)
+            result = client.models.generate_content(model=model, contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json",
+                    response_schema=GeminiIntelligenceOutput))
+            return GeminiIntelligenceOutput.model_validate(result.parsed)
+    except Exception as failure:
+        if getattr(failure, "code", None) == 429:
+            raise HTTPException(429, "Gemini quota unavailable.") from None
+        raise HTTPException(502, "Gemini model or structured response unavailable.") from None
+
+
+def _creative(state):
+    # The prompt is constant. No identifiers, provider data, comments or notes leave the machine.
+    if os.getenv("AI_PROVIDER") != "gemini" or state["request"].get("demo") or not state["evidence"]:
+        return {}
+    try:
+        result = _gemini("Provide one exploratory hook and a filming experiment for an unspecified creator. "
+                         "Use [topic] as an editable placeholder in the title. No statistics, links, niche "
+                         "assumptions, claims about the user, trend claims, or promises.")
+    except HTTPException as exc:
+        return {"warning": exc.detail}
+    suggestion = result.recommendations[0]
+    title = state["evidence"][0].get("title","")[:90] or "your latest post"
+    hook = Recommendation(title=suggestion.title.replace("[topic]", title),
+        action=suggestion.action.replace("[topic]", title),
+        evidence=f"Exploratory Gemini template adapted locally to the latest supplied item: {title}",
+        priority="Exploratory")
+    return {"generation":"gemini-template + local-langgraph",
+            "recommendations":[*state["recommendations"], hook]}
 
 
 def _validate_recommendations(state: WorkflowState) -> WorkflowState:
@@ -120,15 +230,19 @@ def _validate_recommendations(state: WorkflowState) -> WorkflowState:
 
 
 def _build_report(state: WorkflowState) -> WorkflowState:
-    sample_size = state["performance"].get("sampleSize", 0)
+    sample_size = len(state["evidence"])
     return {**state, "report": {
-        "provider": "deterministic-langgraph",
-        "summary": "Account evidence was analyzed with a bounded deterministic workflow.",
+        "provider": state.get("generation","deterministic-langgraph"),
+        "summary": f"Reviewed {sample_size} posts and {len(state['feedback'])} sampled comments. Suggestions are experiments.",
+        "audience": summarize(state["feedback"]),
+        "per_item": {item["id"]: summarize([r for r in state["feedback"] if r.get("item")==item["id"]])
+                     for item in state["evidence"][:5] if "id" in item},
         "recommendations": [item.model_dump() for item in state.get("recommendations", [])],
         "limitations": [
             f"Evidence sample size: {sample_size}",
             "Small-data and unavailable metrics are not extrapolated",
-            "No live Gemini call is made by the deterministic workflow",
+            state.get("warning") or ("Only a generic creative template was requested from Gemini."
+                                     if state.get("generation") else "Local deterministic analysis."),
         ],
     }}
 
@@ -143,8 +257,16 @@ workflow.add_node("report", _build_report)
 workflow.set_entry_point("retrieve")
 workflow.add_edge("retrieve", "performance")
 workflow.add_edge("performance", "feedback")
-workflow.add_edge("feedback", "strategy")
-workflow.add_edge("strategy", "validate")
+workflow.add_node("competitors", _competition)
+workflow.add_node("local_topics", _local_topics)
+workflow.add_node("history", _history)
+workflow.add_edge("feedback", "competitors")
+workflow.add_edge("competitors", "local_topics")
+workflow.add_edge("local_topics", "history")
+workflow.add_edge("history", "strategy")
+workflow.add_node("creative", _creative)
+workflow.add_edge("strategy", "creative")
+workflow.add_edge("creative", "validate")
 workflow.add_edge("validate", "report")
 workflow.add_edge("report", END)
 langgraph_app = workflow.compile()
@@ -177,8 +299,11 @@ def workflow(req: IntelligenceRequest) -> IntelligenceResponse:
         "feedback": [],
         "recommendations": [],
     })
+    if req.demo and selected_provider() == "gemini":
+        return intelligence(req.model_copy(update={"comments": [], "notes": [], "competitors": []}))
     report = result["report"]
     return IntelligenceResponse(
+        audience=report["audience"], per_item=report["per_item"],
         provider=report["provider"],
         summary=report["summary"],
         recommendations=[
@@ -263,33 +388,15 @@ def intelligence(req: IntelligenceRequest) -> IntelligenceResponse:
             f'Supplied content "{title}" ({format_name}) has the highest available '
             f'engagement at {max(measured_content, key=lambda sample: sample[1])[1]:.1f}%.'
         )
-        prompt = (
-            "Analyze only the supplied account content. Do not infer audience demographics, sentiment, "
-            "or future performance. Return concise evidence-informed suggestions. "
-            "The application attaches verified evidence to each recommendation.\n"
-            f"Account: {req.account_id}\nPlatform: {req.platform}\n"
-            f"Content: {json.dumps(req.content, ensure_ascii=True)}\n"
-            f"Comments: {json.dumps(req.comments, ensure_ascii=True)}"
-        )
-        client = genai.Client(api_key=api_key)
-        result = client.models.generate_content(
-            model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=GeminiIntelligenceOutput,
-            ),
-        )
-        generated = result.parsed
-        if generated is None:
-            raise HTTPException(status_code=502, detail="Gemini returned no schema-valid intelligence result.")
+        generated = _gemini("Draft one exploratory creative experiment using [topic] as a placeholder. "
+                            "Do not infer creator identity or make statistics, trend or performance claims.")
         return IntelligenceResponse(
             provider="gemini",
-            summary=generated.summary,
+            summary="Exploratory Gemini suggestions adapted locally to the measured sample.",
             recommendations=[
                 Recommendation(
-                    title=item.title,
-                    action=item.action,
+                    title=item.title.replace("[topic]", title),
+                    action=item.action.replace("[topic]", title),
                     evidence=evidence,
                     priority=item.priority,
                 )

@@ -3,18 +3,24 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    ports: ["5078:8080"]
+    ports: ["127.0.0.1:5078:8080"]
     environment:
       ASPNETCORE_URLS: http://+:8080
       ASPNETCORE_ENVIRONMENT: Development
       AI_SERVICE_URL: http://ai-service:8000
-      AI_SERVICE_AUTH_TOKEN: ${AI_SERVICE_AUTH_TOKEN:-}
-      Authentication__Google__ClientId: ${Authentication__Google__ClientId:-}
-      Authentication__Google__ClientSecret: ${Authentication__Google__ClientSecret:-}
+      AI_SERVICE_AUTH_TOKEN: ${AI_SERVICE_AUTH_TOKEN:?Set internal token}
+      YouTube__ClientId: ${YouTube__ClientId:-}
+      YouTube__ClientSecret: ${YouTube__ClientSecret:-}
+      Sync__Comments: ${Sync__Comments:-false}
+      Meta__Insights: ${Meta__Insights:-false}
+      Sync__Time: ${Sync__Time:-07:00}
+      Sync__Zone: ${Sync__Zone:-Asia/Kolkata}
+      Watchlist__Limit: ${Watchlist__Limit:-5}
       Frontend__Origin: ${Frontend__Origin:-http://localhost:4200}
       Meta__AppId: ${Meta__AppId:-}
       Meta__AppSecret: ${Meta__AppSecret:-}
       Meta__InstagramRedirectUri: ${Meta__InstagramRedirectUri:-http://localhost:5078/api/providers/instagram/callback}
+      YouTube__ApiKey: ${YouTube__ApiKey:-}
       YouTube__RedirectUri: ${YouTube__RedirectUri:-http://localhost:5078/api/providers/youtube/callback}
       DataProtection__KeysPath: /app/data/keys
       ConnectionStrings__DefaultConnection: Data Source=/app/data/creatorpulse.db
@@ -24,17 +30,16 @@ services:
     build:
       context: ./ai-service
       dockerfile: Dockerfile
-    ports: ["8000:8000"]
     environment:
       AI_PROVIDER: ${AI_PROVIDER:?Set AI_PROVIDER to demo or gemini}
-      GEMINI_API_KEY: ${Gemini__ApiKey:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
-      AI_SERVICE_AUTH_TOKEN: ${AI_SERVICE_AUTH_TOKEN:-}
+      AI_SERVICE_AUTH_TOKEN: ${AI_SERVICE_AUTH_TOKEN:?Set internal token}
   frontend:
     build:
       context: ./frontend/creatorpulse-web
       dockerfile: Dockerfile
-    ports: ["4200:80"]
+    ports: ["127.0.0.1:4200:80"]
     depends_on: [backend,ai-service]
 volumes:
   backend-data:

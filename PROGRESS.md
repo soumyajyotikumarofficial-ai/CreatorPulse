@@ -1,3 +1,15 @@
+# December 2026 refinement
+
+Native sign-in, separate YouTube consent, SQLite limits, bounded content reads, account dashboards, YouTube watchlists and local daily execution are implemented. See docs/API_SETUP.md for verification. Older entries below describe previous builds.
+
+## Verification on 27 December
+
+Angular production compilation succeeded on Node 24.22.3. Four Angular tests, twelve Python tests and two .NET unit tests passed. Fifteen of sixteen .NET integration tests passed together. The corrected date-window assertion passed in a separate filtered run. It now verifies the internal GUID and external identifier independently. A direct SQLite race with sixteen attempted inserts retained two live accounts per platform. The integration suite uses mocked Instagram media.
+
+Two isolated startup checks timed out after five minutes waiting on FastAPI health. The full browser-to-workflow path is unverified. Docker engine unavailable. No authorized provider or Gemini results were verified.
+
+## Historical notes from earlier revisions
+
 # Progress
 
 Last verified: 2026-12-24.

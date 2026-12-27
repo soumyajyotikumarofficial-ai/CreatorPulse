@@ -5,7 +5,7 @@ public sealed class SmallDatasetTests
 {
     [Fact]
     public void Missing_metric_is_not_replaced_by_zero() {
-        var item=new ContentItem("1","a",SocialPlatform.Instagram,"Post","Carousel","",DateOnly.FromDateTime(DateTime.UtcNow),100,10,2,null,null,["topic"]);
+        var item=new ContentItem("1","external","a",SocialPlatform.Instagram,"Post","Carousel","",DateOnly.FromDateTime(DateTime.UtcNow),100,10,2,null,null,["topic"]);
         Assert.Null(item.Reach);
         Assert.Null(item.EngagementRate);
     }

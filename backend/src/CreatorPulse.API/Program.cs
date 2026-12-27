@@ -6,7 +6,6 @@ using CreatorPulse.Domain;
 using CreatorPulse.Infrastructure;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
-using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Authorization;
@@ -14,10 +13,11 @@ using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
 using Serilog;
 
-Log.Logger = new LoggerConfiguration().WriteTo.Console().CreateLogger();
+Log.Logger = new LoggerConfiguration().MinimumLevel.Override("Microsoft.AspNetCore.Hosting", Serilog.Events.LogEventLevel.Warning).MinimumLevel.Override("System.Net.Http", Serilog.Events.LogEventLevel.Warning).WriteTo.Console().CreateLogger();
 var builder = WebApplication.CreateBuilder(args);
 builder.Host.UseSerilog();
 builder.Services.AddControllers();
+builder.Services.AddMemoryCache();
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
@@ -61,7 +61,7 @@ builder.Services.AddAuthentication(options =>
     {
         options.DefaultAuthenticateScheme = IdentityConstants.ApplicationScheme;
         options.DefaultChallengeScheme = IdentityConstants.ApplicationScheme;
-        options.DefaultSignInScheme = IdentityConstants.ExternalScheme;
+        options.DefaultSignInScheme = IdentityConstants.ApplicationScheme;
     })
     .AddIdentityCookies();
 builder.Services.Configure<CookieAuthenticationOptions>(IdentityConstants.ApplicationScheme, options =>
@@ -85,23 +85,6 @@ builder.Services.Configure<CookieAuthenticationOptions>(IdentityConstants.Applic
         return Task.CompletedTask;
     };
 });
-var googleClientId = builder.Configuration["Authentication:Google:ClientId"];
-var googleClientSecret = builder.Configuration["Authentication:Google:ClientSecret"];
-var googleConfigured = !string.IsNullOrWhiteSpace(googleClientId) &&
-                       !string.IsNullOrWhiteSpace(googleClientSecret) &&
-                       !googleClientId.Contains("replace-me", StringComparison.OrdinalIgnoreCase) &&
-                       !googleClientSecret.Contains("replace-me", StringComparison.OrdinalIgnoreCase);
-if (googleConfigured)
-{
-    builder.Services.AddAuthentication()
-        .AddGoogle(GoogleDefaults.AuthenticationScheme, options =>
-        {
-            options.SignInScheme = IdentityConstants.ExternalScheme;
-            options.ClientId = googleClientId;
-            options.ClientSecret = googleClientSecret;
-            options.ClaimActions.MapJsonKey("email_verified", "email_verified");
-        });
-}
 builder.Services.AddAuthorization(options =>
 {
     options.FallbackPolicy = new AuthorizationPolicyBuilder()
@@ -133,11 +116,18 @@ builder.Services.AddHttpClient("ai", client =>
         client.DefaultRequestHeaders.Add("X-CreatorPulse-Internal-Token", internalToken);
 });
 
+builder.Services.AddHostedService<DailySync>();
+builder.Services.AddScoped<AccountSync>();
 var app = builder.Build();
 await using (var scope = app.Services.CreateAsyncScope())
 {
     var dbContext = scope.ServiceProvider.GetRequiredService<CreatorPulseDbContext>();
     await dbContext.Database.MigrateAsync();
+    if (args.Length == 2 && args[0] == "--recover-user")
+    {
+        await LocalRecovery.Run(scope.ServiceProvider.GetRequiredService<UserManager<CreatorPulseUser>>(), args[1]);
+        return;
+    }
     await scope.ServiceProvider.GetRequiredService<ISocialDataRepository>()
         .SeedDemoDataAsync(CancellationToken.None);
 }
@@ -149,6 +139,17 @@ app.UseSerilogRequestLogging();
 app.MapHealthChecks("/health").AllowAnonymous();
 app.MapAuthEndpoints();
 app.MapProviderEndpoints();
+app.MapWatchlist();
+app.MapEvidence();
+app.MapGet("/api/accounts/{id:guid}/briefing", async (Guid id, ClaimsPrincipal user, CreatorPulseDbContext db) =>
+{
+    var owner = CurrentUserId(user);
+    var reports = await db.Database.SqlQuery<string>($"""
+        SELECT Body AS Value FROM DailyReports JOIN SocialAccounts ON AccountId=Id
+        WHERE AccountId={id} AND UserId={owner} AND Day=date('now')
+        """).ToListAsync();
+    return reports.Count == 0 ? Results.NoContent() : Results.Content(reports[0], "application/json");
+});
 
 Guid CurrentUserId(ClaimsPrincipal principal) =>
     Guid.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)
@@ -321,7 +322,7 @@ app.MapGet("/api/dashboard", async (
 
     return Results.Ok(new
     {
-        Demo = visibleAccounts.All(account => account.Mode == "Demo"),
+        Demo = visibleAccounts.Any() && visibleAccounts.All(account => account.Mode == "Demo"),
         TotalInstagramFollowers = instagramFollowers.Length > 0 ? instagramFollowers.Sum() : (long?)null,
         TotalYouTubeSubscribers = youtubeSubscribers.Length > 0 ? youtubeSubscribers.Sum() : (long?)null,
         Followers = accountId is null || visibleAccounts.First().Platform != SocialPlatform.Instagram
@@ -390,6 +391,7 @@ app.MapPost("/api/feedback", (object feedback) =>
     .AddEndpointFilter<CsrfValidationEndpointFilter>();
 app.MapPost("/api/accounts/{id}/intelligence", async (
     string id,
+    CreatorPulseDbContext db,
     DateOnly? fromDate,
     DateOnly? throughDate,
     ClaimsPrincipal principal,
@@ -408,16 +410,18 @@ app.MapPost("/api/accounts/{id}/intelligence", async (
 
     var accountContent = await repository.GetContentAsync(
         userId, id, null, fromDate, throughDate, cancellationToken);
-    var payload = new
+    if (account.Mode == "Live")
     {
-        account_id = id,
-        platform = account.Platform.ToString(),
-        content = accountContent.Select(item => new { item.Title, item.Format, item.EngagementRate }),
-        comments = Array.Empty<object>()
-    };
+        var accountKey = Guid.Parse(account.Id);
+        if (await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO AnalysisLimits VALUES({accountKey},unixepoch()) ON CONFLICT(AccountId)
+            DO UPDATE SET Started=excluded.Started WHERE Started < unixepoch()-600
+            """,cancellationToken) != 1) return Results.StatusCode(429);
+    }
+    var payload = await EvidenceStore.Prepare(db, account, accountContent, cancellationToken);
 
     using var client = httpClientFactory.CreateClient("ai");
-    using var response = await client.PostAsJsonAsync("/intelligence", payload, cancellationToken);
+    using var response = await client.PostAsJsonAsync("/workflow", payload, cancellationToken);
     if (!response.IsSuccessStatusCode)
     {
         return Results.Problem(
@@ -441,6 +445,8 @@ app.MapPost("/api/accounts/{id}/intelligence", async (
         summary = responseObject["summary"].GetString(),
         recommendations = responseObject["recommendations"],
         limitations = responseObject["limitations"].EnumerateArray().Select(item => item.GetString()).Where(item => item is not null).Cast<string>().ToArray(),
+        audience = objectElement.TryGetProperty("audience",out var audience) ? audience.Clone() : (JsonElement?)null,
+        per_item = objectElement.TryGetProperty("per_item",out var reactions) ? reactions.Clone() : (JsonElement?)null,
         dataSampleSize = accountContent.Count,
         analysisTimestampUtc = DateTimeOffset.UtcNow
     });

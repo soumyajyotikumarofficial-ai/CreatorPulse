@@ -3,7 +3,7 @@ namespace CreatorPulse.Domain;
 public enum SocialPlatform { Instagram, YouTube }
 public enum ConnectionStatus { Connected, ReauthorizationRequired, Disconnected }
 
-public sealed record SocialAccount(string Id, string ExternalId, SocialPlatform Platform, string Name, string Handle, string ProfileImage, ConnectionStatus Status, long? Followers, string Mode);
+public sealed record SocialAccount(string Id, string ExternalId, SocialPlatform Platform, string Name, string Handle, string ProfileImage, ConnectionStatus Status, long? Followers, string Mode, DateTimeOffset? LastSyncedAtUtc = null);
 public sealed record ContentItem(string Id, string ExternalId, string AccountId, SocialPlatform Platform, string Title, string Format, string Thumbnail, DateOnly PublishedAt, long? Views, long? Likes, long? Comments, double? Reach, double? EngagementRate, string[] Topics);
 public sealed record MetricPoint(string Date, double Value);
 public sealed record CommentInsight(string Text, string Sentiment, int Count);
@@ -42,9 +42,9 @@ public sealed class SocialContent
     public Guid SocialAccountId { get; init; }
     public string ExternalId { get; init; } = string.Empty;
     public SocialPlatform Platform { get; init; }
-    public string Title { get; init; } = string.Empty;
-    public string Format { get; init; } = string.Empty;
-    public string Thumbnail { get; init; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Format { get; set; } = string.Empty;
+    public string Thumbnail { get; set; } = string.Empty;
     public DateTimeOffset PublishedAtUtc { get; init; }
     public string[] Topics { get; init; } = [];
 }
@@ -54,10 +54,10 @@ public sealed class MetricSnapshot
     public Guid Id { get; init; } = Guid.NewGuid();
     public Guid SocialContentId { get; init; }
     public DateTimeOffset CapturedAtUtc { get; init; }
-    public long? Views { get; init; }
+    public long? Views { get; set; }
     public long? Likes { get; init; }
     public long? Comments { get; init; }
-    public double? Reach { get; init; }
+    public double? Reach { get; set; }
     public double? EngagementRate { get; init; }
 }
 

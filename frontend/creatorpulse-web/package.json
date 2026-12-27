@@ -7,8 +7,9 @@
   },
   "scripts": {
     "start": "ng serve",
-    "build": "ng build",
-    "test": "ng test --watch=false"
+    "build": "ng build --configuration production",
+    "test": "ng test --watch=false",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@angular/common": "^22.3.4",
@@ -27,6 +28,7 @@
     "@angular/build": "^22.3.2",
     "@angular/cli": "^22.3.2",
     "@angular/compiler-cli": "^22.3.4",
+    "@playwright/test": "^1.66.1",
     "jsdom": "^29.1.1",
     "typescript": "~6.0.3",
     "vitest": "^4.1.12"

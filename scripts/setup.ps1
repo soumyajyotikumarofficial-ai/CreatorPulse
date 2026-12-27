@@ -33,12 +33,7 @@ Assert-Command npm "npm is required."
 Assert-Command python "Python 3.12 or newer is recommended."
 
 dotnet restore .\backend\CreatorPulse.slnx
-dotnet ef database update --project .\backend\src\CreatorPulse.Infrastructure --startup-project .\backend\src\CreatorPulse.API
 npm --prefix .\frontend\creatorpulse-web ci
 python -m pip install -r .\ai-service\requirements.txt
 
-if (-not $SkipStart) {
-    Start-Process dotnet -ArgumentList "run --project backend/src/CreatorPulse.API"
-    Start-Process npm -ArgumentList "start --prefix frontend/creatorpulse-web"
-    Start-Process python -ArgumentList "-m uvicorn app.main:app --app-dir ai-service --reload --port 8000"
-}
+if (-not $SkipStart) { & "$PSScriptRoot/start-local.ps1" }

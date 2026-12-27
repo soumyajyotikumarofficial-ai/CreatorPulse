@@ -1,3 +1,9 @@
+# Current implementation
+
+The AccountEvidence migration adds account-owned observations, refresh timestamps, creator note vectors, per-account leases and generation limits, and dependent competitor uploads. EvidenceStore resolves ownership before note retrieval. LangGraph performs bounded retrieval, performance and feedback analysis, watchlist and topic review, history retrieval, optional Gemini creative templates, validation and reporting. Gemini receives a constant prompt only. Model inputs, creator evidence and provider data stay local. Single-use YouTube channel choices expire in five minutes. See docs/API_SETUP.md for retention and operating assumptions.
+
+## Historical notes from earlier revisions
+
 # Architecture
 
 CreatorPulse uses .NET 10 as the primary application with clean architecture boundaries: Domain, Application, Infrastructure and API. Angular provides the SaaS dashboard. FastAPI hosts bounded AI workflows and RAG retrieval. SQLite is the local store and migrations preserve a future PostgreSQL-compatible model.

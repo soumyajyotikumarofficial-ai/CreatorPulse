@@ -217,3 +217,25 @@ body{min-width:320px;background:#f6f5fb;color:#242239}
   .content-row img{width:44px}
   .content-info b{max-width:190px}
 }
+.spotlight{display:flex;align-items:center;gap:1.25rem;text-align:left;width:100%;border:0;border-radius:18px;background:linear-gradient(125deg,#242143,#453788);color:white;padding:1.25rem;margin-bottom:1.4rem;cursor:pointer;overflow-wrap:anywhere}
+.spotlight strong{display:block;font:700 1.3rem Manrope,sans-serif;margin:.7rem 0}
+.spotlight img{width:34%;aspect-ratio:16/9;object-fit:cover;border-radius:12px}
+@media(max-width:640px){.spotlight{display:block}.spotlight img{width:100%;margin-bottom:1rem}}
+
+.watch{width:100%;text-align:left;border-collapse:collapse}.watch td,.watch th{padding:1rem;border-bottom:1px solid #8884}.watch img{border-radius:50%;vertical-align:middle}
+
+.directory,.evidence-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:14px;margin:16px 0}
+.identity-card,.journal{color:inherit;text-align:left;padding:20px;overflow-wrap:anywhere;min-width:0}
+.identity-card{cursor:pointer;display:flex;align-items:center;gap:16px;font:inherit;transition:transform .15s}
+.identity-card:hover{transform:translateY(-2px);border-color:#9073ee}
+.identity-card img{width:52px;height:52px;object-fit:cover;border-radius:50%}
+.identity-card strong,.identity-card small,.evidence-grid b,.evidence-grid small{display:block;margin:5px 0}
+.identity-card small,.journal small{font-size:12px;opacity:.8}
+.journal{margin:16px 0;line-height:1.6;font-size:14px}
+.journal textarea,.panel input[aria-label="YouTube competitor"]{border:1px solid #8886;background:transparent;color:inherit;padding:12px;border-radius:10px;font:inherit;max-width:100%}
+.journal textarea{display:block;width:100%;min-height:80px;resize:vertical;margin:12px 0}
+.evidence-grid span,.journal .tag{padding:12px 16px;background:#9073ee14;border-radius:12px}
+.evidence-grid b{font-size:22px}
+.watch{min-width:780px}
+.journal summary{cursor:pointer}
+@media(max-width:760px){.content-panel .content-row{display:flex;flex-wrap:wrap;gap:10px}.content-panel .content-row .content-info{flex:1 1 55%}.content-panel .content-row>span{font-size:12px}.actions{flex-wrap:wrap}.journal{padding:14px}}

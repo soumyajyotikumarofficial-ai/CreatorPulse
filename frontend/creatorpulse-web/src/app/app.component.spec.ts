@@ -30,9 +30,10 @@ describe('AppComponent', () => {
     });
 
     const initialRequests = http.match(request => request.url.includes('/api/') && !request.url.includes('/api/auth/'));
-    expect(initialRequests).toHaveLength(5);
+    expect(initialRequests).toHaveLength(6);
     initialRequests.forEach(request => {
-      if (request.request.url.endsWith('/api/providers/status')) {
+      if (request.request.url.endsWith('/api/accounts')) request.flush([]);
+      else if (request.request.url.endsWith('/api/providers/status')) {
         request.flush({ youTubeConfigured: true });
       } else if (request.request.url.includes('/api/dashboard') || request.request.url.includes('/dashboard')) {
         request.flush({ accounts: [], totalInstagramFollowers: 0, totalYouTubeSubscribers: 0 });
@@ -58,6 +59,15 @@ describe('AppComponent', () => {
   it('shows an enabled YouTube connection action in the YouTube section when OAuth is configured', () => {
     const fixture = createComponent();
     fixture.componentInstance.setNav('YouTube');
+    http.expectOne('/api/accounts').flush([]);
+    http.match(r => r.url.includes('fromDate=')).forEach(request => {
+      const url = request.request.url;
+      request.flush(url.includes('/api/content') ? [] :
+        url.includes('/metrics/history') ? {metric:'Reach', points:[]} :
+        url.includes('/reports/daily') ? {summary:'', recommendations:[], sentiment:[], emergingTopics:[]} :
+        {accounts:[]});
+    });
+    expect(fixture.componentInstance.loading()).toBe(false);
     fixture.detectChanges();
 
     const button = fixture.nativeElement.querySelector('.content-panel button.brief-action') as HTMLButtonElement;
@@ -68,6 +78,7 @@ describe('AppComponent', () => {
   it('reloads backend data with the selected date window', () => {
     const fixture = createComponent();
     fixture.componentInstance.setDateRange(7);
+    http.expectOne('/api/accounts').flush([]);
 
     const requests = http.match(request => request.url.includes('/api/') && !request.url.includes('/api/auth/'));
     expect(requests).toHaveLength(4);

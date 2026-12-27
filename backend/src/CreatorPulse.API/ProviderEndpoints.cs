@@ -10,22 +10,46 @@ using CreatorPulse.Infrastructure;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace CreatorPulse.API;
 
 public static class ProviderEndpoints
 {
-    private static readonly ConcurrentDictionary<string, DateTimeOffset> UsedOAuthStates = new();
+
 
     public static WebApplication MapProviderEndpoints(this WebApplication app)
     {
         var providers = app.MapGroup("/api/providers");
+        var cache = app.Services.GetRequiredService<IMemoryCache>();
+        string PendingKey(ClaimsPrincipal principal) => $"channel-choice:{GetUserId(principal)}";
+        providers.MapGet("/youtube/choices", (ClaimsPrincipal principal) =>
+            Results.Ok(cache.Get<Pending>(PendingKey(principal))?.Options ?? [])).RequireAuthorization();
+        providers.MapPost("/youtube/choices/{choice:guid}", async (ClaimsPrincipal principal, Guid choice,
+            CreatorPulseDbContext db, IDataProtectionProvider protection, CancellationToken ct) =>
+        {
+            var key = PendingKey(principal);
+            var pending = cache.Get<Pending>(key);
+            if (pending == null) return Results.NotFound();
+            var option = pending.Options.SingleOrDefault(c => c.Choice == choice);
+            if (option == null || Interlocked.Exchange(ref pending.Used,1) != 0) return Results.Conflict();
+            cache.Remove(key);
+            var protector = protection.CreateProtector("CreatorPulse.SocialCredentials.v1");
+            try
+            {
+                await StoreAccountAsync(db,GetUserId(principal),SocialPlatform.YouTube,option.Id,option.Name,option.Handle,
+                    protector.Unprotect(pending.Access), pending.Refresh == null ? null : protector.Unprotect(pending.Refresh),
+                    pending.Expires, pending.Scopes,protector,ct,option.Followers,option.Image,true);
+                return Results.NoContent();
+            }
+            catch (DbUpdateException) { return Results.Conflict(); }
+        }).RequireAuthorization().AddEndpointFilter<CsrfValidationEndpointFilter>();
 
         providers.MapGet("/status", (IConfiguration configuration) =>
             Results.Ok(new ProviderStatusResponse(
                 InstagramConfigured: HasMetaConfiguration(configuration),
                 YouTubeConfigured: HasYouTubeConfiguration(configuration),
-                GoogleSignInConfigured: HasYouTubeConfiguration(configuration),
+                GoogleSignInConfigured: false,
                 GeminiConfigured: !string.IsNullOrWhiteSpace(configuration["Gemini:ApiKey"]) ||
                                   !string.IsNullOrWhiteSpace(configuration["GEMINI_API_KEY"]))))
             .AllowAnonymous();
@@ -62,7 +86,7 @@ public static class ProviderEndpoints
                     ["client_id"] = configuration["Meta:AppId"],
                     ["redirect_uri"] = redirectUri,
                     ["response_type"] = "code",
-                    ["scope"] = "instagram_business_basic,instagram_business_manage_comments",
+                    ["scope"] = string.Join(",", InstagramScopes(configuration)),
                     ["state"] = state
                 };
                 return Results.Redirect(QueryHelpers.AddQueryString(
@@ -74,14 +98,13 @@ public static class ProviderEndpoints
                                   "http://localhost:5078/api/providers/youtube/callback";
             var youtubeQuery = new Dictionary<string, string?>
             {
-                ["client_id"] = configuration["Authentication:Google:ClientId"],
+                ["client_id"] = configuration["YouTube:ClientId"],
                 ["redirect_uri"] = youtubeRedirect,
                 ["response_type"] = "code",
-                ["scope"] = "openid email https://www.googleapis.com/auth/youtube.readonly",
+                ["scope"] = "https://www.googleapis.com/auth/yt-analytics.readonly https://www.googleapis.com/auth/youtube.readonly",
                 ["state"] = state,
                 ["access_type"] = "offline",
                 ["prompt"] = "select_account consent",
-                ["include_granted_scopes"] = "true",
                 ["code_challenge"] = codeChallenge,
                 ["code_challenge_method"] = "S256"
             };
@@ -125,7 +148,9 @@ public static class ProviderEndpoints
                 return Results.Redirect($"{frontend}/?providerError=cross-user-oauth");
             if (DateTimeOffset.UtcNow - oauthState.IssuedAtUtc > TimeSpan.FromMinutes(10))
                 return Results.Redirect($"{frontend}/?providerError=oauth-state-expired");
-            if (!UsedOAuthStates.TryAdd(oauthState.Nonce, DateTimeOffset.UtcNow))
+            await db.Database.ExecuteSqlRawAsync("DELETE FROM OAuthUses WHERE UsedAt < unixepoch()-1200", cancellationToken);
+            if (await db.Database.ExecuteSqlInterpolatedAsync(
+                $"INSERT OR IGNORE INTO OAuthUses VALUES ({oauthState.Nonce},unixepoch())", cancellationToken) != 1)
                 return Results.Redirect($"{frontend}/?providerError=oauth-state-replayed");
 
             var normalized = NormalizePlatform(platform);
@@ -156,7 +181,13 @@ public static class ProviderEndpoints
                                      ?? throw new InvalidOperationException("Instagram returned no access token.");
                     var providerUserId = shortJson.TryGetProperty("user_id", out var idElement)
                         ? idElement.ToString()
-                        : "unknown";
+                        : throw new InvalidOperationException("Missing Instagram profile identifier.");
+                    var permissions = shortJson.TryGetProperty("permissions",out var grantedMeta)
+                        ? grantedMeta.ValueKind == JsonValueKind.Array
+                            ? grantedMeta.EnumerateArray().Select(x=>x.GetString()!).ToArray()
+                            : grantedMeta.GetString()!.Split(',',StringSplitOptions.TrimEntries)
+                        : new[] {"instagram_business_basic"};
+                    if (!permissions.Contains("instagram_business_basic")) throw new InvalidOperationException("Missing profile access.");
 
                     var extensionUri = $"https://graph.instagram.com/access_token?grant_type=ig_exchange_token&client_secret={Uri.EscapeDataString(configuration["Meta:AppSecret"]!)}&access_token={Uri.EscapeDataString(shortToken)}";
                     using var extensionResponse = await client.GetAsync(extensionUri, cancellationToken);
@@ -168,7 +199,7 @@ public static class ProviderEndpoints
                         ? expiresElement.GetInt64()
                         : 60 * 24 * 60 * 60L;
 
-                    var profileUri = $"https://graph.instagram.com/me?fields=user_id,username,name&access_token={Uri.EscapeDataString(accessToken)}";
+                    var profileUri = $"https://graph.instagram.com/me?fields=user_id,username,name,profile_picture_url,followers_count&access_token={Uri.EscapeDataString(accessToken)}";
                     using var profileResponse = await client.GetAsync(profileUri, cancellationToken);
                     var profile = await profileResponse.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
                     if (!profileResponse.IsSuccessStatusCode)
@@ -176,13 +207,15 @@ public static class ProviderEndpoints
 
                     await StoreAccountAsync(
                         db, oauthState.OwnerId, SocialPlatform.Instagram, providerUserId,
-                        (profile.TryGetProperty("username", out var username) ? username.GetString() : null) ?? providerUserId,
-                        profile.TryGetProperty("name", out var name) ? name.GetString()
-                            : (profile.TryGetProperty("username", out var fallbackUsername) ? fallbackUsername.GetString() : providerUserId),
+                        profile.TryGetProperty("name",out var name) && !string.IsNullOrEmpty(name.GetString()) ? name.GetString()! : profile.GetProperty("username").GetString()!,
+                        profile.GetProperty("username").GetString(),
                         accessToken, null, DateTimeOffset.UtcNow.AddSeconds(expiresIn),
-                        ["instagram_business_basic", "instagram_business_manage_comments"],
+                        InstagramScopes(configuration).Intersect(permissions).ToArray(),
                         protectionProvider.CreateProtector("CreatorPulse.SocialCredentials.v1"),
-                        cancellationToken);
+                        cancellationToken,
+                        profile.TryGetProperty("followers_count", out var count) && count.TryGetInt64(out var n) ? n : null,
+                        profile.TryGetProperty("profile_picture_url", out var image) ? image.GetString() : null,
+                        updateChannelMetadata: true);
                 }
                 else
                 {
@@ -193,8 +226,8 @@ public static class ProviderEndpoints
                         new FormUrlEncodedContent(new Dictionary<string, string>
                         {
                             ["code"] = code,
-                            ["client_id"] = configuration["Authentication:Google:ClientId"]!,
-                            ["client_secret"] = configuration["Authentication:Google:ClientSecret"]!,
+                            ["client_id"] = configuration["YouTube:ClientId"]!,
+                            ["client_secret"] = configuration["YouTube:ClientSecret"]!,
                             ["redirect_uri"] = youtubeRedirect,
                             ["grant_type"] = "authorization_code",
                             ["code_verifier"] = oauthState.CodeVerifier
@@ -210,7 +243,10 @@ public static class ProviderEndpoints
                         ? expiresElement.GetInt64()
                         : 3600L;
 
-                    var discoveredChannels = 0;
+                    var granted = tokenJson.GetProperty("scope").GetString()!.Split(' ');
+                    if (!granted.Contains("https://www.googleapis.com/auth/youtube.readonly"))
+                        throw new InvalidOperationException("Channel read permission missing.");
+                    var choices = new List<ChannelChoice>();
                     string? pageToken = null;
                     do
                     {
@@ -239,25 +275,16 @@ public static class ProviderEndpoints
                             var title = snippet.GetProperty("title").GetString()!;
                             long? subscribers = null;
                             if (channel.TryGetProperty("statistics", out var statistics) &&
+                                !(statistics.TryGetProperty("hiddenSubscriberCount", out var hidden) && hidden.GetBoolean()) &&
                                 statistics.TryGetProperty("subscriberCount", out var subscriberCount) &&
                                 long.TryParse(subscriberCount.GetString(), NumberStyles.None,
                                     CultureInfo.InvariantCulture, out var parsedSubscribers))
                                 subscribers = parsedSubscribers;
 
                             var thumbnail = GetYouTubeThumbnail(snippet);
-                            await StoreAccountAsync(
-                                db, oauthState.OwnerId, SocialPlatform.YouTube, providerChannelId, title,
-                                snippet.TryGetProperty("customUrl", out var customUrl)
-                                    ? customUrl.GetString()
-                                    : title,
-                                accessToken, refreshToken, DateTimeOffset.UtcNow.AddSeconds(expiresIn),
-                                ["youtube.readonly"],
-                                protectionProvider.CreateProtector("CreatorPulse.SocialCredentials.v1"),
-                                cancellationToken,
-                                subscribers,
-                                thumbnail,
-                                updateChannelMetadata: true);
-                            discoveredChannels++;
+                            choices.Add(new ChannelChoice(Guid.NewGuid(),providerChannelId,title,
+                                snippet.TryGetProperty("customUrl",out var custom) ? custom.GetString() ?? title : title,
+                                subscribers,thumbnail));
                         }
 
                         pageToken = channelJson.TryGetProperty("nextPageToken", out var nextPageToken)
@@ -265,6 +292,23 @@ public static class ProviderEndpoints
                             : null;
                     } while (!string.IsNullOrEmpty(pageToken));
 
+                    var discoveredChannels = choices.Count;
+                    var scopes = granted.Where(x=>x.EndsWith(".readonly", StringComparison.Ordinal)).ToArray();
+                    var protector = protectionProvider.CreateProtector("CreatorPulse.SocialCredentials.v1");
+                    var expires = DateTimeOffset.UtcNow.AddSeconds(expiresIn);
+                    cache.Remove(PendingKey(principal));
+                    if (discoveredChannels > 1)
+                    {
+                        cache.Set(PendingKey(principal), new Pending(choices.ToArray(),protector.Protect(accessToken),
+                            refreshToken == null ? null : protector.Protect(refreshToken),expires,scopes),TimeSpan.FromMinutes(5));
+                        return Results.Redirect($"{frontend}/?selectChannel=1");
+                    }
+                    if (discoveredChannels == 1)
+                    {
+                        var option = choices[0];
+                        await StoreAccountAsync(db,oauthState.OwnerId,SocialPlatform.YouTube,option.Id,option.Name,option.Handle,
+                            accessToken,refreshToken,expires,scopes,protector,cancellationToken,option.Followers,option.Image,true);
+                    }
                     var connectedRedirect = QueryHelpers.AddQueryString(
                         $"{frontend}/",
                         new Dictionary<string, string?>
@@ -279,6 +323,10 @@ public static class ProviderEndpoints
                 await db.SaveChangesAsync(cancellationToken);
                 return Results.Redirect($"{frontend}/?providerConnected={platform}");
             }
+            catch (DbUpdateException ex) when (ex.InnerException?.Message.Contains("account_limit") == true)
+            {
+                return Results.Redirect($"{frontend}/?providerError=account-limit");
+            }
             catch (Exception exception)
             {
                 loggerFactory.CreateLogger("CreatorPulse.ProviderOAuth").LogError(
@@ -289,7 +337,7 @@ public static class ProviderEndpoints
         }).RequireAuthorization();
 
         providers.MapDelete("/{platform}/{accountId}", async (
-            string platform,
+            string platform, bool? revoke, IDataProtectionProvider provider, IHttpClientFactory clients,
             Guid accountId,
             ClaimsPrincipal principal,
             CreatorPulseDbContext db,
@@ -301,17 +349,33 @@ public static class ProviderEndpoints
             var account = await db.SocialAccounts.FirstOrDefaultAsync(
                 item => item.Id == accountId && item.UserId == ownerId && item.Platform == normalized,
                 cancellationToken);
-            if (account is null) return Results.NotFound();
+            if (account is null || account.Mode == "Demo") return Results.NotFound();
 
             var credential = await db.SocialAccountCredentials.FirstOrDefaultAsync(
                 item => item.SocialAccountId == accountId, cancellationToken);
+            if (revoke == true && credential != null && account.Platform == SocialPlatform.YouTube)
+            {
+                var protector = provider.CreateProtector("CreatorPulse.SocialCredentials.v1");
+                using var client = clients.CreateClient();
+                try
+                {
+                    using var result = await client.PostAsync("https://oauth2.googleapis.com/revoke",
+                        new FormUrlEncodedContent(new Dictionary<string,string>
+                        {
+                            ["token"]=protector.Unprotect(credential.EncryptedRefreshToken ?? credential.EncryptedAccessToken)
+                        }),cancellationToken);
+                    if (!result.IsSuccessStatusCode) return Results.Problem("Remote revocation failed. Remove the grant in Google settings.",statusCode:502);
+                }
+                catch (Exception) when (!cancellationToken.IsCancellationRequested) { return Results.StatusCode(502); }
+            }
+            cache.Remove(PendingKey(principal));
             if (credential is not null) db.SocialAccountCredentials.Remove(credential);
             db.SocialAccounts.Remove(account);
             await db.SaveChangesAsync(cancellationToken);
             return Results.NoContent();
         }).RequireAuthorization().AddEndpointFilter<CsrfValidationEndpointFilter>();
 
-        providers.MapPost("/{platform}/{accountId}/sync", async (
+        providers.MapPost("/{platform}/{accountId}/sync", async (AccountSync sync,
             string platform,
             Guid accountId,
             ClaimsPrincipal principal,
@@ -327,82 +391,9 @@ public static class ProviderEndpoints
             var account = await db.SocialAccounts.FirstOrDefaultAsync(
                 item => item.Id == accountId && item.UserId == ownerId && item.Platform == normalized,
                 cancellationToken);
-            if (account is null) return Results.NotFound();
-            if (account.Mode == "Demo")
-                return Results.Conflict("Demo accounts cannot be synchronized with a live provider.");
+            if (account is null || account.Mode == "Demo") return Results.NotFound();
 
-            var history = new SynchronizationHistory
-            {
-                Id = Guid.NewGuid(),
-                SocialAccountId = account.Id,
-                StartedAtUtc = DateTimeOffset.UtcNow,
-                Status = "Running"
-            };
-            db.SynchronizationHistory.Add(history);
-            await db.SaveChangesAsync(cancellationToken);
-
-            try
-            {
-                var credential = await db.SocialAccountCredentials.FirstAsync(
-                    item => item.SocialAccountId == account.Id, cancellationToken);
-                var protector = protectionProvider.CreateProtector("CreatorPulse.SocialCredentials.v1");
-                using var client = httpClientFactory.CreateClient();
-
-                if (normalized == SocialPlatform.YouTube)
-                {
-                    var accessToken = await GetYouTubeAccessTokenAsync(
-                        credential, account, configuration, protector, client, db, cancellationToken);
-                    using var request = new HttpRequestMessage(HttpMethod.Get,
-                        $"https://youtube.googleapis.com/youtube/v3/channels?part=snippet,statistics&id={Uri.EscapeDataString(account.ExternalId)}");
-                    request.Headers.Authorization =
-                        new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
-                    using var response = await client.SendAsync(request, cancellationToken);
-                    var json = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
-                    if (!response.IsSuccessStatusCode)
-                        throw new InvalidOperationException("YouTube synchronization failed.");
-                    var channel = json.GetProperty("items").EnumerateArray().FirstOrDefault();
-                    if (channel.ValueKind != JsonValueKind.Undefined)
-                    {
-                        var stats = channel.GetProperty("statistics");
-                        account.Followers =
-                            stats.TryGetProperty("subscriberCount", out var subscribers) &&
-                            long.TryParse(subscribers.GetString(), NumberStyles.None,
-                                CultureInfo.InvariantCulture, out var followerCount)
-                                ? followerCount
-                                : null;
-                    }
-                }
-                else
-                {
-                    var accessToken = protector.Unprotect(credential.EncryptedAccessToken);
-                    var profileUri = $"https://graph.instagram.com/{Uri.EscapeDataString(account.ExternalId)}?fields=username,name,followers_count&access_token={Uri.EscapeDataString(accessToken)}";
-                    using var response = await client.GetAsync(profileUri, cancellationToken);
-                    var json = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
-                    if (!response.IsSuccessStatusCode)
-                        throw new InvalidOperationException("Instagram synchronization failed.");
-                    if (json.TryGetProperty("followers_count", out var followers) &&
-                        followers.TryGetInt64(out var followerCount))
-                        account.Followers = followerCount;
-                }
-
-                account.Status = ConnectionStatus.Connected;
-                account.LastSyncedAtUtc = DateTimeOffset.UtcNow;
-                history.CompletedAtUtc = DateTimeOffset.UtcNow;
-                history.Status = "Succeeded";
-                await db.SaveChangesAsync(cancellationToken);
-                return Results.Ok(new { accountId = account.Id, account.Status, account.LastSyncedAtUtc });
-            }
-            catch
-            {
-                account.Status = ConnectionStatus.ReauthorizationRequired;
-                history.CompletedAtUtc = DateTimeOffset.UtcNow;
-                history.Status = "Failed";
-                history.Error = "Provider synchronization failed. Reauthorize the account.";
-                await db.SaveChangesAsync(cancellationToken);
-                return Results.Problem(
-                    "Provider synchronization failed. Reauthorize the account.",
-                    statusCode: StatusCodes.Status502BadGateway);
-            }
+            return await sync.Run(account, cancellationToken);
         }).RequireAuthorization().AddEndpointFilter<CsrfValidationEndpointFilter>();
 
         return app;
@@ -418,13 +409,21 @@ public static class ProviderEndpoints
         : platform.Equals("youtube", StringComparison.OrdinalIgnoreCase) ? SocialPlatform.YouTube
         : null;
 
+    private static string[] InstagramScopes(IConfiguration config)
+    {
+        var scopes = new List<string> { "instagram_business_basic" };
+        if (config.GetValue("Meta:Insights",false)) scopes.Add("instagram_business_manage_insights");
+        if (config.GetValue("Sync:Comments",false)) scopes.Add("instagram_business_manage_comments");
+        return scopes.ToArray();
+    }
+
     private static bool HasMetaConfiguration(IConfiguration configuration) =>
         IsConfigured(configuration["Meta:AppId"]) &&
         IsConfigured(configuration["Meta:AppSecret"]);
 
     private static bool HasYouTubeConfiguration(IConfiguration configuration) =>
-        IsConfigured(configuration["Authentication:Google:ClientId"]) &&
-        IsConfigured(configuration["Authentication:Google:ClientSecret"]);
+        IsConfigured(configuration["YouTube:ClientId"]) &&
+        IsConfigured(configuration["YouTube:ClientSecret"]);
 
     private static bool IsConfigured(string? value) =>
         !string.IsNullOrWhiteSpace(value) &&
@@ -444,52 +443,6 @@ public static class ProviderEndpoints
         }
 
         return null;
-    }
-
-    private static async Task<string> GetYouTubeAccessTokenAsync(
-        SocialAccountCredential credential,
-        ConnectedSocialAccount account,
-        IConfiguration configuration,
-        IDataProtector credentialProtector,
-        HttpClient client,
-        CreatorPulseDbContext db,
-        CancellationToken cancellationToken)
-    {
-        if (credential.ExpiresAtUtc is null ||
-            credential.ExpiresAtUtc > DateTimeOffset.UtcNow.AddMinutes(2))
-            return credentialProtector.Unprotect(credential.EncryptedAccessToken);
-
-        if (string.IsNullOrWhiteSpace(credential.EncryptedRefreshToken))
-            throw new InvalidOperationException("YouTube authorization has expired and no refresh token is available.");
-
-        var refreshToken = credentialProtector.Unprotect(credential.EncryptedRefreshToken);
-        using var response = await client.PostAsync(
-            "https://oauth2.googleapis.com/token",
-            new FormUrlEncodedContent(new Dictionary<string, string>
-            {
-                ["client_id"] = configuration["Authentication:Google:ClientId"]!,
-                ["client_secret"] = configuration["Authentication:Google:ClientSecret"]!,
-                ["refresh_token"] = refreshToken,
-                ["grant_type"] = "refresh_token"
-            }), cancellationToken);
-        if (!response.IsSuccessStatusCode)
-            throw new InvalidOperationException("YouTube access-token refresh failed.");
-
-        var tokenJson = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
-        var accessToken = tokenJson.GetProperty("access_token").GetString()
-                          ?? throw new InvalidOperationException("Google returned no refreshed access token.");
-        var expiresIn = tokenJson.TryGetProperty("expires_in", out var expiresElement)
-            ? expiresElement.GetInt64()
-            : 3600L;
-        var expiresAt = DateTimeOffset.UtcNow.AddSeconds(expiresIn);
-        credential.EncryptedAccessToken = credentialProtector.Protect(accessToken);
-        credential.ExpiresAtUtc = expiresAt;
-        if (tokenJson.TryGetProperty("refresh_token", out var newRefreshToken) &&
-            !string.IsNullOrWhiteSpace(newRefreshToken.GetString()))
-            credential.EncryptedRefreshToken = credentialProtector.Protect(newRefreshToken.GetString()!);
-        account.TokenExpiresAtUtc = expiresAt;
-        await db.SaveChangesAsync(cancellationToken);
-        return accessToken;
     }
 
     private static async Task StoreAccountAsync(
@@ -535,6 +488,7 @@ public static class ProviderEndpoints
         }
         else
         {
+            account.LastSyncedAtUtc = null;
             account.Name = name;
             account.Handle = handle ?? name;
             account.Status = ConnectionStatus.Connected;
@@ -572,6 +526,17 @@ public static class ProviderEndpoints
             credential.ExpiresAtUtc = expiresAt;
         }
         await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private sealed record ChannelChoice(Guid Choice, string Id, string Name, string Handle, long? Followers, string? Image);
+    private sealed class Pending(ChannelChoice[] options, string access, string? refresh, DateTimeOffset expires, string[] scopes)
+    {
+        public ChannelChoice[] Options => options;
+        public string Access => access;
+        public string? Refresh => refresh;
+        public DateTimeOffset Expires => expires;
+        public string[] Scopes => scopes;
+        public int Used;
     }
 
     private sealed record OAuthState(

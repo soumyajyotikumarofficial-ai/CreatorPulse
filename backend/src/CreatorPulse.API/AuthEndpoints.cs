@@ -3,7 +3,6 @@ using System.Security.Claims;
 using CreatorPulse.Infrastructure;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 
@@ -18,8 +17,7 @@ public static class AuthEndpoints
         auth.MapGet("/options", (IConfiguration configuration, IWebHostEnvironment environment) =>
             Results.Ok(new AuthOptionsResponse(
                 environment.IsDevelopment() && configuration.GetValue("DemoAuth:Enabled", true),
-                IsConfigured(configuration["Authentication:Google:ClientId"]) &&
-                IsConfigured(configuration["Authentication:Google:ClientSecret"]))))
+                false)))
             .AllowAnonymous();
 
         auth.MapGet("/csrf", (HttpContext context, IAntiforgery antiforgery) =>
@@ -37,7 +35,7 @@ public static class AuthEndpoints
             if (!new EmailAddressAttribute().IsValid(request.Email) ||
                 string.IsNullOrWhiteSpace(request.DisplayName) ||
                 request.DisplayName.Length > 120 ||
-                string.IsNullOrWhiteSpace(request.Password))
+                string.IsNullOrWhiteSpace(request.Password) || request.ConfirmPassword != request.Password)
             {
                 return Results.ValidationProblem(new Dictionary<string, string[]>
                 {
@@ -118,83 +116,6 @@ public static class AuthEndpoints
                 : Results.Ok(ToUserResponse(user));
         }).RequireAuthorization();
 
-        auth.MapGet("/google", async (
-            SignInManager<CreatorPulseUser> signInManager,
-            IConfiguration configuration,
-            HttpContext context) =>
-        {
-            if (!IsConfigured(configuration["Authentication:Google:ClientId"]) ||
-                !IsConfigured(configuration["Authentication:Google:ClientSecret"]))
-            {
-                return Results.Problem(
-                    "Google sign-in is not configured.",
-                    statusCode: StatusCodes.Status503ServiceUnavailable);
-            }
-
-            var properties = signInManager.ConfigureExternalAuthenticationProperties(
-                GoogleDefaults.AuthenticationScheme, "/api/auth/google/callback");
-            return Results.Challenge(properties, [GoogleDefaults.AuthenticationScheme]);
-        }).AllowAnonymous();
-
-        auth.MapGet("/google/callback", async (
-            SignInManager<CreatorPulseUser> signInManager,
-            UserManager<CreatorPulseUser> users,
-            IConfiguration configuration) =>
-        {
-            var frontend = configuration["Frontend:Origin"] ?? "http://localhost:4200";
-            var info = await signInManager.GetExternalLoginInfoAsync();
-            if (info is null ||
-                !string.Equals(
-                    info.Principal.FindFirstValue("email_verified"),
-                    "true",
-                    StringComparison.OrdinalIgnoreCase) ||
-                string.IsNullOrWhiteSpace(info.Principal.FindFirstValue(ClaimTypes.Email)))
-            {
-                await signInManager.SignOutAsync();
-                return Results.Redirect($"{frontend}/?authError=google-sign-in-failed");
-            }
-
-            var externalUser = await users.FindByLoginAsync(info.LoginProvider, info.ProviderKey);
-            if (externalUser is null)
-            {
-                var email = info.Principal.FindFirstValue(ClaimTypes.Email)!.Trim();
-                // Never link by email alone. A Google login can create a new confirmed
-                // account, but an existing local account must be linked explicitly.
-                var existingUser = await users.FindByEmailAsync(email);
-                if (existingUser is not null)
-                {
-                    await signInManager.SignOutAsync();
-                    return Results.Redirect($"{frontend}/?authError=google-account-link-required");
-                }
-
-                externalUser = new CreatorPulseUser
-                {
-                    Id = Guid.NewGuid(),
-                    UserName = email,
-                    Email = email,
-                    EmailConfirmed = true,
-                    DisplayName = info.Principal.FindFirstValue(ClaimTypes.Name) ?? email,
-                    LockoutEnabled = true
-                };
-                var create = await users.CreateAsync(externalUser);
-                if (!create.Succeeded)
-                {
-                    await signInManager.SignOutAsync();
-                    return Results.Redirect($"{frontend}/?authError=google-sign-in-failed");
-                }
-
-                var link = await users.AddLoginAsync(externalUser, info);
-                if (!link.Succeeded)
-                {
-                    await signInManager.SignOutAsync();
-                    return Results.Redirect($"{frontend}/?authError=google-sign-in-failed");
-                }
-            }
-
-            await signInManager.SignInAsync(externalUser, isPersistent: false, info.LoginProvider);
-            return Results.Redirect(frontend);
-        }).AllowAnonymous();
-
         return app;
     }
 
@@ -214,7 +135,7 @@ public sealed record AuthOptionsResponse(bool DemoLoginEnabled, bool GoogleLogin
 public sealed record CsrfTokenResponse(string RequestToken);
 
 /// <summary>Credentials and profile details required to create a CreatorPulse account.</summary>
-public sealed record RegistrationRequest(string Email, string Password, string DisplayName);
+public sealed record RegistrationRequest(string Email, string Password, string DisplayName, string ConfirmPassword);
 
 /// <summary>Credentials required to sign in to a CreatorPulse account.</summary>
 public sealed record LoginRequest(string Email, string Password);
