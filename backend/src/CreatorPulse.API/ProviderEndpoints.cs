@@ -79,6 +79,8 @@ public static class ProviderEndpoints
             if (normalized == SocialPlatform.Instagram)
             {
                 if (!HasMetaConfiguration(configuration)) return Results.Problem("Instagram OAuth is not configured.", statusCode: 503);
+                if (FacebookLogin.Enabled(configuration))
+                    return Results.Redirect(FacebookLogin.Dialog(configuration, state));
                 var redirectUri = configuration["Meta:InstagramRedirectUri"] ??
                                   "http://localhost:5078/api/providers/instagram/callback";
                 var query = new Dictionary<string, string?>
@@ -126,6 +128,8 @@ public static class ProviderEndpoints
             CancellationToken cancellationToken) =>
         {
             var frontend = configuration["Frontend:Origin"] ?? "http://localhost:4200";
+            var facebook = NormalizePlatform(platform) == SocialPlatform.Instagram && FacebookLogin.Enabled(configuration);
+            if (facebook) frontend = FacebookLogin.Redirect(configuration).TrimEnd('/');
             if (string.IsNullOrWhiteSpace(state) || string.IsNullOrWhiteSpace(code))
                 return Results.Redirect($"{frontend}/?providerError=authorization-denied");
 
@@ -157,10 +161,43 @@ public static class ProviderEndpoints
             if (normalized is null || normalized != oauthState.Platform)
                 return Results.Redirect($"{frontend}/?providerError=invalid-provider");
 
+            var stage = "exchange";
             try
             {
-                using var client = httpClientFactory.CreateClient();
-                if (normalized == SocialPlatform.Instagram)
+                using var client = facebook ? httpClientFactory.CreateClient("facebook-oauth") : httpClientFactory.CreateClient();
+                if (facebook)
+                {
+                    var grant = await FacebookLogin.Exchange(client, configuration, code, false, cancellationToken);
+                    stage = "extension";
+                    var extended = await FacebookLogin.Exchange(client, configuration,
+                        grant.GetProperty("access_token").GetString()!, true, cancellationToken);
+                    var token = extended.GetProperty("access_token").GetString()!;
+                    // Only the final token's lifetime applies. Unknown expiry still requires
+                    // successful Graph permission, Page and profile reads before persistence.
+                    var expires = FacebookLogin.Expiry(extended, DateTimeOffset.UtcNow);
+                    stage = "permissions";
+                    var scopes = await FacebookLogin.Permissions(client, configuration, token, cancellationToken);
+                    if (FacebookLogin.MissingPermission(scopes) is { } missing)
+                        return Results.Redirect($"{frontend}/?providerError={missing}");
+                    stage = "assigned-accounts";
+                    var ids = await FacebookLogin.Profiles(client, token, cancellationToken);
+                    if (ids.Length == 0) return Results.Redirect($"{frontend}/?providerError=meta-no-account");
+                    if (ids.Length != 1)
+                        return Results.Redirect($"{frontend}/?providerError=select-one-instagram");
+                    stage = "profile";
+                    var profile = await ContentReader.Read(client, FacebookLogin.Graph + "/" +
+                        Uri.EscapeDataString(ids[0]) + "?fields=id,username,name,profile_picture_url,followers_count",
+                        token, cancellationToken);
+                    var handle = profile.GetProperty("username").GetString()!;
+                    stage = "storage";
+                    await StoreAccountAsync(db, oauthState.OwnerId, SocialPlatform.Instagram, ids[0],
+                        profile.TryGetProperty("name", out var label) ? label.GetString() ?? handle : handle,
+                        handle, token, null, expires,
+                        scopes, protectionProvider.CreateProtector("CreatorPulse.SocialCredentials.v1"), cancellationToken,
+                        profile.TryGetProperty("followers_count", out var followers) && followers.TryGetInt64(out var total) ? total : null,
+                        profile.TryGetProperty("profile_picture_url", out var photo) ? photo.GetString() : null, true);
+                }
+                else if (normalized == SocialPlatform.Instagram)
                 {
                     var redirectUri = configuration["Meta:InstagramRedirectUri"] ??
                                       "http://localhost:5078/api/providers/instagram/callback";
@@ -329,6 +366,14 @@ public static class ProviderEndpoints
             }
             catch (Exception exception)
             {
+                if (facebook)
+                {
+                    var number = exception is FacebookLogin.ExchangeFailure failure ? failure.Number : 0;
+                    loggerFactory.CreateLogger("CreatorPulse.ProviderOAuth").LogWarning(
+                        "Meta connection failed during {Stage}, provider code {Number}, type {Type}",
+                        stage, number, exception.GetType().Name);
+                    return Results.Redirect($"{frontend}/?providerError=meta-{stage}&metaCode={number}");
+                }
                 loggerFactory.CreateLogger("CreatorPulse.ProviderOAuth").LogError(
                     "Social provider authorization failed for owner {OwnerId}, platform {Platform} (error type {ErrorType}).",
                     oauthState.OwnerId, normalized, exception.GetType().Name);
@@ -454,7 +499,7 @@ public static class ProviderEndpoints
         string? handle,
         string accessToken,
         string? refreshToken,
-        DateTimeOffset expiresAt,
+        DateTimeOffset? expiresAt,
         string[] scopes,
         IDataProtector credentialProtector,
         CancellationToken cancellationToken,

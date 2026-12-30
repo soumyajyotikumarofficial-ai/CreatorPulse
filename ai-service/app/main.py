@@ -3,8 +3,6 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from secrets import compare_digest
 from pydantic import BaseModel, Field
-from google import genai
-from google.genai import types
 import json
 import os
 import re
@@ -12,7 +10,7 @@ import math
 from .memory import embed, retrieve
 from .feedback import summarize
 from typing import TypedDict, Any
-from langgraph.graph import StateGraph, END
+from functools import lru_cache
 
 
 app = FastAPI(title="CreatorPulse AI Service", docs_url=None, redoc_url=None)
@@ -129,13 +127,53 @@ def _local_topics(state):
 
 
 def _history(state):
+    if not state["evidence"]:
+        return {"context": state["request"].get("notes", [])[:1]}
     return {"context": retrieve(state["request"])}
+
+
+def _starter_plan(state):
+    platform = state["request"]["platform"]
+    note = next((n.get("text", "").strip()[:120] for n in state["context"]), "")
+    evidence = f"No {platform} posts in the supplied sample."
+    if note:
+        evidence += f" Saved creator note: {note}"
+    topic = f'Use your note “{note}” to choose one beginner question.' if note else (
+        "Pick one task you recently learned. What step would have saved you time?")
+    example = {
+        "youtube": "Film a YouTube Short. Show the finished result first, then demonstrate the hardest step. "
+                   "Try the title “How to ___ without ___”.",
+        "instagram": "Make an Instagram carousel. Show the result on slide one, one step per slide, "
+                     "then a checklist people can save.",
+    }.get(platform.lower(), "Show the result first, then demonstrate one step.")
+    return [Recommendation(title=title, action=action, evidence=evidence, priority="Exploratory")
+            for title, action in [
+                ("Choose one viewer and one problem", topic + " Complete this sentence: I help ___ do ___ with ___."),
+                ("Draft your first example", example + " Ask which step needs a closer look."),
+                ("Plan a second post", "Keep the topic and format. Open with a common mistake instead. "
+                 "After 48 hours per post, compare available views and note any questions. "
+                 "Use one question for post three. If none arrive, show a worked example."),
+            ]]
 
 
 def _generate_strategy(state: WorkflowState) -> WorkflowState:
     top = state["performance"].get("top")
-    recommendations = []
-    if top:
+    rows = state["evidence"]
+    recommendations = [] if rows else _starter_plan(state)
+    if 0 < len(rows) < 3:
+        for row in rows:
+            values = [f"{key}: {row[key]}" for key in ("views", "likes", "comments")
+                      if type(row.get(key)) is int]
+            rate = row.get("engagementRate")
+            if type(rate) in (int, float) and math.isfinite(rate):
+                values.append(f"engagement: {rate:g}%")
+            detail = ", ".join(values) or "performance metrics unavailable"
+            recommendations.append(Recommendation(
+                title=f"Baseline for {row.get('title') or 'untitled post'}",
+                action="Record the post age alongside these observations. Compare future posts at the same age.",
+                evidence=f"{row.get('title') or 'Untitled'} ({row.get('format') or 'post'}) — {detail}.",
+                priority="Exploratory"))
+    elif top:
         recommendations.append(Recommendation(
             title=f"Test a follow-up in {top.get('format', 'the strongest format')}",
             action="Reuse the measured topic and publish one controlled format variation.",
@@ -173,10 +211,28 @@ def _generate_strategy(state: WorkflowState) -> WorkflowState:
         recommendations.append(Recommendation(title="Try an independent perspective",priority="Exploratory",
             action="Compare your own experience with the topic of a recent watchlist upload. Use an original example.",
             evidence=f"Latest public watchlist title: {state['rivals'][0][:140]}"))
-    for note in state["context"][:1]:
+    for note in state["context"][:1] if rows else []:
         recommendations.append(Recommendation(title="Revisit a creator note",priority="Exploratory",
             action="Compare this saved idea with your latest posts. Test one variation if it still fits your goals.",
             evidence=f"Creator note {note['id']}: {note['text'][:180]}"))
+    recent = state["evidence"][:5]
+    if recent:
+        item = recent[0]
+        topic = str(item.get("title") or "the latest topic")[:100]
+        format_name = item.get("format") or "post"
+        need = "a practical example"
+        if audience["requestedTopics"]:
+            term = audience["requestedTopics"][0]
+            need = f"more detail on {term['term']} ({term['count']} requests)"
+        elif audience["questions"]:
+            need = "a clear answer to a question in the sampled feedback"
+        recommendations.insert(0, Recommendation(
+            title=f"What I would change about {topic}",
+            action=f"Try a {format_name} follow-up. Open with the result, then show one decision behind it. "
+                   f"Test whether viewers want {need}. Compare feedback over equal time periods.",
+            evidence=f"Exploratory idea based on the newest of {len(recent)} recent items: {topic}. "
+                     f"Sampled comments: {audience['sample']}. No posting-time signal is assumed.",
+            priority="Exploratory"))
     previous = state["request"].get("previous") or {}
     prior = {item["title"] for item in previous.get("recommendations", [])}
     recommendations.sort(key=lambda r: r.title in prior)
@@ -191,6 +247,8 @@ def _gemini(prompt):
     if not model:
         raise HTTPException(503, "Set GEMINI_MODEL.")
     try:
+        from google import genai
+        from google.genai import types
         options = types.HttpOptions(timeout=10000, retry_options=types.HttpRetryOptions(attempts=1))
         with genai.Client(api_key=key, http_options=options) as client:
             client.models.get(model=model)
@@ -230,13 +288,27 @@ def _validate_recommendations(state: WorkflowState) -> WorkflowState:
 
 
 def _build_report(state: WorkflowState) -> WorkflowState:
+    from .feedback import highlights
     sample_size = len(state["evidence"])
+    summary = f"Reviewed {sample_size} posts and {len(state['feedback'])} sampled comments. Suggestions are experiments."
+    if sample_size == 0:
+        summary = (f"Your {state['request']['platform']} starter plan. No posts were available in this sample. "
+                   "If you have published, check the date range and last sync. Otherwise, start with one useful demonstration.")
+    elif sample_size < 3:
+        summary = (f"Early observations from {sample_size} {'post' if sample_size == 1 else 'posts'}. "
+                   "It is too early to identify a trend. Keep the format steady and test a different opening.")
+    item_ids = {item["id"] for item in state["evidence"] if isinstance(item.get("id"), str)}
+    by_item = {}
+    for row in state["feedback"]:
+        item_id = row.get("item")
+        if isinstance(item_id, str) and item_id in item_ids:
+            by_item.setdefault(item_id, []).append(row)
+    per_item = {key: {**summarize(rows), **highlights(rows)} for key, rows in by_item.items()}
     return {**state, "report": {
         "provider": state.get("generation","deterministic-langgraph"),
-        "summary": f"Reviewed {sample_size} posts and {len(state['feedback'])} sampled comments. Suggestions are experiments.",
-        "audience": summarize(state["feedback"]),
-        "per_item": {item["id"]: summarize([r for r in state["feedback"] if r.get("item")==item["id"]])
-                     for item in state["evidence"][:5] if "id" in item},
+        "summary": summary,
+        "audience": {**summarize(state["feedback"]), **highlights(state["feedback"])},
+        "per_item": per_item,
         "recommendations": [item.model_dump() for item in state.get("recommendations", [])],
         "limitations": [
             f"Evidence sample size: {sample_size}",
@@ -247,29 +319,32 @@ def _build_report(state: WorkflowState) -> WorkflowState:
     }}
 
 
-workflow = StateGraph(WorkflowState)
-workflow.add_node("retrieve", _retrieve_evidence)
-workflow.add_node("performance", _analyze_performance)
-workflow.add_node("feedback", _analyze_feedback)
-workflow.add_node("strategy", _generate_strategy)
-workflow.add_node("validate", _validate_recommendations)
-workflow.add_node("report", _build_report)
-workflow.set_entry_point("retrieve")
-workflow.add_edge("retrieve", "performance")
-workflow.add_edge("performance", "feedback")
-workflow.add_node("competitors", _competition)
-workflow.add_node("local_topics", _local_topics)
-workflow.add_node("history", _history)
-workflow.add_edge("feedback", "competitors")
-workflow.add_edge("competitors", "local_topics")
-workflow.add_edge("local_topics", "history")
-workflow.add_edge("history", "strategy")
-workflow.add_node("creative", _creative)
-workflow.add_edge("strategy", "creative")
-workflow.add_edge("creative", "validate")
-workflow.add_edge("validate", "report")
-workflow.add_edge("report", END)
-langgraph_app = workflow.compile()
+@lru_cache(maxsize=1)
+def _graph():
+    from langgraph.graph import StateGraph, END
+    workflow = StateGraph(WorkflowState)
+    workflow.add_node("retrieve", _retrieve_evidence)
+    workflow.add_node("performance", _analyze_performance)
+    workflow.add_node("feedback", _analyze_feedback)
+    workflow.add_node("strategy", _generate_strategy)
+    workflow.add_node("validate", _validate_recommendations)
+    workflow.add_node("report", _build_report)
+    workflow.set_entry_point("retrieve")
+    workflow.add_edge("retrieve", "performance")
+    workflow.add_edge("performance", "feedback")
+    workflow.add_node("competitors", _competition)
+    workflow.add_node("local_topics", _local_topics)
+    workflow.add_node("history", _history)
+    workflow.add_edge("feedback", "competitors")
+    workflow.add_edge("competitors", "local_topics")
+    workflow.add_edge("local_topics", "history")
+    workflow.add_edge("history", "strategy")
+    workflow.add_node("creative", _creative)
+    workflow.add_edge("strategy", "creative")
+    workflow.add_edge("creative", "validate")
+    workflow.add_edge("validate", "report")
+    workflow.add_edge("report", END)
+    return workflow.compile()
 
 
 def selected_provider() -> str:
@@ -292,14 +367,14 @@ def health() -> dict:
 
 @app.post("/workflow", response_model=IntelligenceResponse)
 def workflow(req: IntelligenceRequest) -> IntelligenceResponse:
-    result = langgraph_app.invoke({
+    result = _graph().invoke({
         "request": req.model_dump(),
         "evidence": [],
         "performance": {},
         "feedback": [],
         "recommendations": [],
     })
-    if req.demo and selected_provider() == "gemini":
+    if req.demo and selected_provider() == "gemini" and len(req.content) >= 3:
         return intelligence(req.model_copy(update={"comments": [], "notes": [], "competitors": []}))
     report = result["report"]
     return IntelligenceResponse(

@@ -4,6 +4,8 @@ using System.Text.RegularExpressions;
 using CreatorPulse.Domain;
 using CreatorPulse.Infrastructure;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using CreatorPulse.Application;
 
 namespace CreatorPulse.API;
 
@@ -23,6 +25,40 @@ public static class Watchlist
     public static void MapWatchlist(this WebApplication app)
     {
         var group = app.MapGroup("/api/accounts/{id:guid}/competitors").RequireAuthorization();
+        group.MapGet("/suggestion", async (Guid id, ClaimsPrincipal user, CreatorPulseDbContext db,
+            ISocialDataRepository repository, IConfiguration config, IHttpClientFactory clients,
+            IMemoryCache cache, CancellationToken ct) =>
+        {
+            if (!await Owns(db,user,id)) return Results.NotFound();
+            var owner = Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
+            var account = await repository.GetAccountAsync(owner,id.ToString(),ct);
+            if (account is null || string.IsNullOrWhiteSpace(config["YouTube:ApiKey"])) return Results.NoContent();
+            var posts = await repository.GetContentAsync(owner,id.ToString(),null,null,null,ct);
+            var query = SearchTerms(posts.Take(12).Select(p => p.Title));
+            if (posts.Count > 0 && query.Length == 0) return Results.NoContent();
+            var cacheKey = ("creator-pick", owner, id, query);
+            var suggestion = await cache.GetOrCreateAsync(cacheKey, async entry =>
+            {
+                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(15);
+                using var client = clients.CreateClient();
+                client.Timeout = TimeSpan.FromSeconds(12);
+                try
+                {
+                    var channel = query.Length == 0
+                        ? await Lookup(client,config,"forHandle","MrBeast",ct)
+                        : await RelatedChannel(client,config,query,account.ExternalId,ct);
+                    if (channel == null || channel.ChannelId == account.ExternalId) return null;
+                    entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(24);
+                    return new SuggestedChannel(channel,query);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested &&
+                    ex is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException)
+                {
+                    return null;
+                }
+            });
+            return suggestion is null ? Results.NoContent() : Results.Ok(suggestion);
+        });
         group.MapGet("", async (Guid id, ClaimsPrincipal user, CreatorPulseDbContext db) =>
         {
             if (!await Owns(db,user,id)) return Results.NotFound();
@@ -56,6 +92,29 @@ public static class Watchlist
             }
             catch (HttpRequestException) { return Results.StatusCode(503); }
         }).AddEndpointFilter<CsrfValidationEndpointFilter>();
+    }
+
+    public sealed record SuggestedChannel(Channel Channel, string Query);
+
+    public static string SearchTerms(IEnumerable<string> titles)
+    {
+        var skip = "the and for with how this that from your you shorts short viral trending youtube video videos vlog new".Split(' ');
+        return string.Join(" ", titles.SelectMany(title => Regex.Matches(title.ToLowerInvariant(), @"[\p{L}\p{M}]{3,}")
+                .Select(m => m.Value).Where(w => w.Length <= 30 && !skip.Contains(w)).Distinct())
+            .GroupBy(w => w).OrderByDescending(g => g.Count()).Take(3).Select(g => g.Key));
+    }
+
+    static async Task<Channel?> RelatedChannel(HttpClient client, IConfiguration config, string query, string ownId, CancellationToken ct)
+    {
+        var results = await PublicItems(client, config["YouTube:ApiKey"]!,
+            "search?part=snippet&type=video&maxResults=10&q=" + Uri.EscapeDataString(query), ct);
+        foreach (var video in results.EnumerateArray())
+        {
+            var channelId = video.GetProperty("snippet").GetProperty("channelId").GetString();
+            if (string.IsNullOrWhiteSpace(channelId) || channelId == ownId) continue;
+            return await Lookup(client,config,"id",channelId,ct);
+        }
+        return null;
     }
 
     static async Task<Channel?> Lookup(HttpClient client, IConfiguration config, string filter, string value, CancellationToken ct)
@@ -114,12 +173,23 @@ public static class Watchlist
     public static async Task Refresh(CreatorPulseDbContext db, Guid id, HttpClient client, IConfiguration config, CancellationToken ct)
     {
         var channels = await db.Database.SqlQuery<string>($"SELECT ChannelId AS Value FROM Watchlist WHERE AccountId={id}").ToListAsync(ct);
+        var failures = 0;
         foreach (var channel in channels)
         {
-            var row = await Lookup(client,config,"id",channel,ct);
-            if (row == null) continue;
-            await SaveVideo(db,id,row,ct);
-            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE Watchlist SET Name={row.Name},Image={row.Image},Subscribers={row.Subscribers},Updated={row.Updated} WHERE AccountId={id} AND ChannelId={channel}",ct);
+            try
+            {
+                var row = await Lookup(client,config,"id",channel,ct);
+                if (row == null) { failures++; continue; }
+                await SaveVideo(db,id,row,ct);
+                await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE Watchlist SET Name={row.Name},Image={row.Image},Subscribers={row.Subscribers},Updated={row.Updated} WHERE AccountId={id} AND ChannelId={channel}",ct);
+            }
+            catch (HttpRequestException ex) when ((int?)ex.StatusCode is 403 or 429)
+            {
+                failures++;
+                break; // avoid repeated quota errors
+            }
+            catch (Exception) when (!ct.IsCancellationRequested) { failures++; }
         }
+        if (failures != 0) throw new InvalidOperationException("Some public channels were unavailable.");
     }
 }

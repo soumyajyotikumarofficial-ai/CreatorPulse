@@ -6,18 +6,25 @@ namespace CreatorPulse.API;
 
 public sealed class DailySync(IServiceScopeFactory scopes, IConfiguration config, ILogger<DailySync> log) : BackgroundService
 {
+    public static DateTime WindowStart(DateTime local,TimeOnly schedule)
+    {
+        var start = local.Date.Add(schedule.ToTimeSpan());
+        return local < start ? start.AddDays(-1) : start;
+    }
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
         DateOnly? lastCleanup = null;
+        // An explicit local launch request uses the same sync lease and cooldown as Sync all.
+        var refreshRequested = Environment.GetCommandLineArgs().Contains("--refresh-comments");
         do
         {
             try
             {
                 var zone = TimeZoneInfo.FindSystemTimeZoneById(config["Sync:Zone"] ?? "Asia/Kolkata");
                 var now = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zone).DateTime;
-                var due = now.Date.Add(TimeSpan.Parse(config["Sync:Time"] ?? "07:00"));
-                if (now < due) due = due.AddDays(-1);
+                var due = WindowStart(now, TimeOnly.Parse(config["Sync:Time"] ?? "07:00"));
                 using var lookup = scopes.CreateScope();
                 var db = lookup.ServiceProvider.GetRequiredService<CreatorPulseDbContext>();
                 if (lastCleanup != DateOnly.FromDateTime(now))
@@ -39,21 +46,45 @@ public sealed class DailySync(IServiceScopeFactory scopes, IConfiguration config
                     .Select(x => x.Id).ToListAsync(ct);
                 foreach (var id in ids)
                 {
-                    using var scope = scopes.CreateScope();
-                    var context = scope.ServiceProvider.GetRequiredService<CreatorPulseDbContext>();
-                    var account = await context.SocialAccounts.FindAsync([id], ct);
-                    if (account == null || account.LastSyncedAtUtc is {} last &&
-                        TimeZoneInfo.ConvertTime(last, zone).DateTime >= due) continue;
-                    var starts = await context.SynchronizationHistory.Where(x => x.SocialAccountId == id)
-                        .Select(x => x.StartedAtUtc).ToListAsync(ct);
-                    if (starts.Count(t => TimeZoneInfo.ConvertTime(t, zone).DateTime >= due) < 3)
-                        await scope.ServiceProvider.GetRequiredService<AccountSync>().Run(account, ct);
+                    try
+                    {
+                        using var scope = scopes.CreateScope();
+                        var context = scope.ServiceProvider.GetRequiredService<CreatorPulseDbContext>();
+                        var account = await context.SocialAccounts.FindAsync([id], ct);
+                        if (account == null) continue;
+                        // Backfill once when sampling is enabled after today's sync, within normal retry limits.
+                        var needsSample = AccountSync.ShouldSampleComments(config, account) &&
+                            account.LastSyncedAtUtc is {} synced && synced < DateTimeOffset.UtcNow.AddMinutes(-15) &&
+                            await context.Database.SqlQuery<int>($"""
+                                SELECT CASE WHEN json_extract(Body,'$.facts.commentSelection')='most-commented' THEN 1 ELSE 0 END AS Value
+                                FROM Evidence WHERE AccountId={id} ORDER BY Day DESC LIMIT 1
+                                """).FirstOrDefaultAsync(ct) == 0;
+                        if (!needsSample && account.LastSyncedAtUtc is {} last && TimeZoneInfo.ConvertTime(last, zone).DateTime >= due)
+                        {
+                            if (await context.Database.SqlQuery<int>($"""
+                                SELECT COUNT(*) AS Value FROM BriefingJobs WHERE AccountId={id}
+                                AND Status IN ('Pending','Generating') AND NextAttempt<=unixepoch() AND Attempts<4
+                                """).SingleAsync(ct) > 0)
+                                await scope.ServiceProvider.GetRequiredService<AccountSync>().RetryReport(account, ct);
+                            continue;
+                        }
+                        var starts = await context.SynchronizationHistory.Where(x => x.SocialAccountId == id)
+                            .Select(x => x.StartedAtUtc).ToListAsync(ct);
+                        if ((refreshRequested && needsSample) ||
+                            starts.Count(t => TimeZoneInfo.ConvertTime(t, zone).DateTime >= due) < 3)
+                            await scope.ServiceProvider.GetRequiredService<AccountSync>().Run(account, ct);
+                    }
+                    catch (Exception failure) when (!ct.IsCancellationRequested)
+                    {
+                        log.LogWarning("Account job interrupted ({Failure})",failure.GetType().Name);
+                    }
                 }
             }
             catch (Exception e) when (!ct.IsCancellationRequested)
             {
                 log.LogWarning("Daily sync interrupted ({Type})", e.GetType().Name);
             }
+            refreshRequested = false;
         } while (await timer.WaitForNextTickAsync(ct));
     }
 }

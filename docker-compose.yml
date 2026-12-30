@@ -11,6 +11,7 @@ services:
       AI_SERVICE_AUTH_TOKEN: ${AI_SERVICE_AUTH_TOKEN:?Set internal token}
       YouTube__ClientId: ${YouTube__ClientId:-}
       YouTube__ClientSecret: ${YouTube__ClientSecret:-}
+      Sync__Pages: ${Sync__Pages:-3}
       Sync__Comments: ${Sync__Comments:-false}
       Meta__Insights: ${Meta__Insights:-false}
       Sync__Time: ${Sync__Time:-07:00}

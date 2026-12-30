@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$SkipStart
 )
 
@@ -9,6 +9,8 @@ function Assert-Command($Name, $Hint) {
     }
 }
 
+Set-Location (Split-Path $PSScriptRoot)
+if (!(Test-Path .env)) { [IO.File]::Copy((Resolve-Path .env.example).Path, (Join-Path (Get-Location) ".env"), $false) }
 Assert-Command dotnet ".NET SDK 10 is required."
 dotnet --version
 
@@ -33,7 +35,10 @@ Assert-Command npm "npm is required."
 Assert-Command python "Python 3.12 or newer is recommended."
 
 dotnet restore .\backend\CreatorPulse.slnx
-npm --prefix .\frontend\creatorpulse-web ci
+if ($LASTEXITCODE) { throw "Restore failed. Check the SDK and NuGet sources." }
+npm.cmd --prefix .\frontend\creatorpulse-web ci
+if ($LASTEXITCODE) { throw "npm ci failed. Check Node and registry access." }
 python -m pip install -r .\ai-service\requirements.txt
 
+if ($LASTEXITCODE) { throw "Dependency installation failed. Check python -m pip --version and the installation errors above." }
 if (-not $SkipStart) { & "$PSScriptRoot/start-local.ps1" }

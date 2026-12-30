@@ -107,16 +107,27 @@ builder.Services.AddScoped<CsrfValidationEndpointFilter>();
 builder.Services.AddScoped<ISocialDataRepository, EfSocialDataRepository>();
 builder.Services.AddSingleton<ISocialAccountProvider, SimulatedInstagramProvider>();
 builder.Services.AddSingleton<ISocialAccountProvider, SimulatedYouTubeProvider>();
+builder.Services.AddHttpClient("facebook-oauth", client => client.Timeout = TimeSpan.FromSeconds(30))
+    .RemoveAllLoggers()
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddHttpClient("ai", client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["AI_SERVICE_URL"] ?? "http://localhost:8000");
-    client.Timeout = TimeSpan.FromSeconds(20);
+    client.Timeout = TimeSpan.FromSeconds(120);
     var internalToken = builder.Configuration["AI_SERVICE_AUTH_TOKEN"];
     if (!string.IsNullOrWhiteSpace(internalToken))
         client.DefaultRequestHeaders.Add("X-CreatorPulse-Internal-Token", internalToken);
 });
 
 builder.Services.AddHostedService<DailySync>();
+if (builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("StudioPreview"))
+{
+    // Serve the compiled Angular client for the isolated Playwright harness only.
+    var assets = Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath,
+        "../../../frontend/creatorpulse-web/dist/creatorpulse-web/browser"));
+    if (!File.Exists(Path.Combine(assets,"index.html"))) throw new InvalidOperationException("Build Angular first.");
+    builder.Services.AddSingleton(new Microsoft.Extensions.FileProviders.PhysicalFileProvider(assets));
+}
 builder.Services.AddScoped<AccountSync>();
 var app = builder.Build();
 await using (var scope = app.Services.CreateAsyncScope())
@@ -132,6 +143,32 @@ await using (var scope = app.Services.CreateAsyncScope())
         .SeedDemoDataAsync(CancellationToken.None);
 }
 
+// Route the registered Meta website root before the Angular default document.
+if (FacebookLogin.Enabled(app.Configuration))
+{
+    var callback = new Uri(FacebookLogin.Redirect(app.Configuration));
+    app.Use(async (context, next) =>
+    {
+        var request = context.Request;
+        if (HttpMethods.IsGet(request.Method) && request.Path == "/" &&
+            string.Equals(request.Host.Value, callback.Authority, StringComparison.OrdinalIgnoreCase) &&
+            request.Query.ContainsKey("state") &&
+            (request.Query.ContainsKey("code") || request.Query.ContainsKey("error")))
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers["Referrer-Policy"] = "no-referrer";
+            request.Path = "/api/providers/instagram/callback";
+        }
+        await next();
+    });
+    app.UseRouting();
+}
+
+if (app.Services.GetService<Microsoft.Extensions.FileProviders.PhysicalFileProvider>() is {} studio)
+{
+    app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = studio });
+    app.UseStaticFiles(new StaticFileOptions { FileProvider = studio });
+}
 app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -146,7 +183,7 @@ app.MapGet("/api/accounts/{id:guid}/briefing", async (Guid id, ClaimsPrincipal u
     var owner = CurrentUserId(user);
     var reports = await db.Database.SqlQuery<string>($"""
         SELECT Body AS Value FROM DailyReports JOIN SocialAccounts ON AccountId=Id
-        WHERE AccountId={id} AND UserId={owner} AND Day=date('now')
+        WHERE AccountId={id} AND UserId={owner} AND Day=date(LastSyncedAtUtc) AND EXISTS(SELECT 1 FROM BriefingJobs b WHERE b.AccountId=Id AND b.Status='Succeeded')
         """).ToListAsync();
     return reports.Count == 0 ? Results.NoContent() : Results.Content(reports[0], "application/json");
 });
@@ -363,13 +400,29 @@ app.MapGet("/api/reports/daily", async (
         CurrentUserId(principal), accountId, platform, fromDate, throughDate, cancellationToken);
     var measured = items.Where(item => item.EngagementRate.HasValue).ToArray();
     var topics = items.SelectMany(item => item.Topics).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-    if (measured.Length == 0)
+    if (items.Count == 0)
     {
+        var format = (account?.Platform ?? platform) switch
+        {
+            SocialPlatform.YouTube => "YouTube Short",
+            SocialPlatform.Instagram => "Reel",
+            _ => "short demonstration"
+        };
         return Results.Ok(new DailyBriefing(
-            "There is not enough measured content in this date range to produce an evidence-backed report.",
-            [],
-            [],
-            topics));
+            "No posts were synced for this date range. Check the range or use this plan to get started.",
+            [new Recommendation($"Plan a {format}", "Show one finished result, explain the hardest step and ask what viewers want to see next.",
+                "No post performance is available in this selection.", "Exploratory")], [], topics));
+    }
+    if (measured.Length < 2 || items.Count < 3)
+    {
+        var latest = items.MaxBy(x => x.PublishedAt)!;
+        var views = latest.Views?.ToString() ?? "unavailable";
+        var likes = latest.Likes?.ToString() ?? "unavailable";
+        var rate = latest.EngagementRate is {} value ? $"{value:0.0}%" : "unavailable";
+        return Results.Ok(new DailyBriefing(
+            $"Posts in range: {items.Count}. Posts with engagement data: {measured.Length}. Compare similar posts before drawing conclusions.",
+            [new Recommendation($"Build on {latest.Title}", $"Try another {latest.Format} with a different opening. Compare both after the same amount of time.",
+                $"Latest post • views {views}, likes {likes}, engagement {rate}.", "Exploratory")], [], topics));
     }
 
     var topItem = measured.MaxBy(item => item.EngagementRate)!;

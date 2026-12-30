@@ -34,3 +34,7 @@ smoke-proxy.local.json
 test-results/
 playwright-report/
 blob-report/
+artifacts/studio/
+*.db-journal
+*.vec
+*.index

@@ -23,11 +23,11 @@ public static class ContentReader
     }
 
     public static async Task YouTube(CreatorPulseDbContext db, ConnectedSocialAccount account,
-        HttpClient client, string token, JsonElement channel, CancellationToken ct)
+        HttpClient client, string token, JsonElement channel, CancellationToken ct, int pages = 3)
     {
         var uploads = channel.GetProperty("contentDetails").GetProperty("relatedPlaylists").GetProperty("uploads").GetString()!;
         var cursor = "";
-        for (var page = 0; page < 3; page++)
+        for (var page = 0; page < pages; page++)
         {
             var list = await Read(client, Google + "playlistItems?part=contentDetails&maxResults=50&playlistId="
                 + Uri.EscapeDataString(uploads) + cursor, token, ct);
@@ -54,12 +54,13 @@ public static class ContentReader
     }
 
     public static async Task Instagram(CreatorPulseDbContext db, ConnectedSocialAccount account,
-        HttpClient client, string token, CancellationToken ct)
+        HttpClient client, string token, CancellationToken ct, int pages = 3)
     {
         var cursor = "";
-        for (var page = 0; page < 3; page++)
+        for (var page = 0; page < pages; page++)
         {
-            var list = await Read(client, "https://graph.instagram.com/me/media?limit=50&fields=id,caption,media_type,media_product_type,media_url,thumbnail_url,timestamp,like_count,comments_count" + cursor, token, ct);
+            var owner = account.GrantedScopes.Contains("instagram_basic") ? Uri.EscapeDataString(account.ExternalId) : "me";
+            var list = await Read(client, $"{FacebookLogin.GraphFor(account)}/{owner}/media?limit=50&fields=id,caption,media_type,media_product_type,media_url,thumbnail_url,timestamp,like_count,comments_count" + cursor, token, ct);
             foreach (var item in list.GetProperty("data").EnumerateArray())
             {
                 var type = Field(item,"media_type");

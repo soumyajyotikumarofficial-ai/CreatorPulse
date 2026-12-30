@@ -54,7 +54,7 @@ def test_gemini_output_is_schema_valid_and_has_verified_evidence(monkeypatch):
 
     monkeypatch.setenv("AI_PROVIDER", "gemini")
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    monkeypatch.setattr("app.main.genai.Client", FakeClient)
+    monkeypatch.setattr("google.genai.Client", FakeClient)
     r=client.post('/intelligence',json={
         'account_id':'a',
         'platform':'Instagram',
@@ -130,7 +130,7 @@ def test_workflow_uses_only_current_evidence():
     for title in ("first", "second"):
         response = client.post("/workflow", json={"account_id": title, "platform":"YouTube",
             "content":[{"title":title, "views":0}]})
-        assert response.json()["recommendations"][0]["evidence"].startswith(title)
+        assert any(r["evidence"].startswith(title) for r in response.json()["recommendations"])
 
 def test_feedback_and_note_retrieval_are_scoped():
     text = "cooking with friends"
@@ -167,4 +167,49 @@ def test_gemini_down_keeps_local_evidence(monkeypatch):
     report=client.post("/workflow", json={"account_id":"a","platform":"YouTube",
         "content":[{"title":"recent","views":4}]}).json()
     assert report["provider"]=="deterministic-langgraph"
-    assert report["recommendations"][0]["evidence"].startswith("recent")
+    assert any(r["evidence"].startswith("recent") for r in report["recommendations"])
+
+@pytest.mark.parametrize("platform,format_name", [("YouTube","Short"),("Instagram","carousel")])
+def test_starter_plan_without_history(platform, format_name):
+    report = client.post("/workflow", json={"platform":platform, "account_id":"new",
+        "notes":[{"text":"budget cooking","id":"a"}]}).json()
+    assert "starter plan" in report["summary"]
+    ideas = report["recommendations"]
+    assert "budget cooking" in ideas[0]["action"]
+    assert format_name in ideas[1]["action"]
+    assert "48 hours" in ideas[2]["action"]
+    assert all(r["priority"] == "Exploratory" and r["evidence"] for r in ideas)
+
+
+def test_small_sample_distinguishes_zero_and_missing():
+    report = client.post("/workflow", json={"platform":"YouTube","account_id":"new",
+        "content":[{"title":"First", "views":0}, {"title":"Second","views":None}]}).json()
+    assert "Early observations" in report["summary"]
+    assert any("views: 0" in r["evidence"] for r in report["recommendations"])
+    assert any("metrics unavailable" in r["evidence"] for r in report["recommendations"])
+    assert "highest" not in str(report).lower()
+
+
+def test_comment_highlights_distinguish_requests_and_review_signals():
+    body = {"account_id":"one","platform":"YouTube","comments":[
+        {"text":"How do I set up these lights?"},
+        {"text":"What an amazing bright scene"},
+        {"text":"Claim your prize https://example.com/private"},
+        {"text":"api key is sensitive material"},
+        *[{"text":"Please subscribe to my channel"} for _ in range(3)]]}
+    result = client.post("/workflow",json=body).json()["audience"]
+    assert "lights" in result["standout"]["excerpt"]
+    assert [x["occurrences"] for x in result["review"]] == [3,1]
+    assert "example.com" not in str(result["review"])
+    empty = client.post("/workflow",json={**body,"comments":[]}).json()["audience"]
+    assert not empty["review"] and empty["standout"] is None
+
+
+def test_single_comment_on_older_post():
+    body = {"account_id":"one","platform":"YouTube",
+            "content":[{"id":str(i),"title":"video"} for i in range(8)],
+            "comments":[{"text":"Great tutorial, how did you film this?", "item":"7"}]}
+    report = client.post("/workflow", json=body).json()
+    assert report["audience"]["sample"] == report["audience"]["positive"] == 1
+    assert report["per_item"]["7"]["standout"]["occurrences"] == 1
+    assert report["per_item"]["7"]["sample"] == 1

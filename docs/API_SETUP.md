@@ -9,9 +9,9 @@ Install .NET 10, Node 24.22.3 and Python with pip. From PowerShell run:
     ./scripts/setup.ps1 -SkipStart
     ./scripts/start-local.ps1
 
-On later runs use just the second command. API startup applies EF migrations. Back up the existing SQLite file first while the API is stopped. The relative ConnectionStrings__DefaultConnection=Data Source=creatorpulse.db resolves in backend/src/CreatorPulse.API. Use an absolute path to reuse a database located elsewhere. Preserve the original Windows user profile and Data Protection key ring to decrypt prior credentials.
+On later runs use just the second command. The -Compiled flag uses an already built debug API and production Angular bundle. It serves the same app from loopback ports 4200 and 5078 without a Node watcher. Open the 4200 URL and register callbacks on 5078. The AI worker initializes LangGraph before its health check, so cold starts can take several minutes. Both modes print the process IDs. Stop only those processes before relaunching or changing settings. API startup applies EF migrations. Back up the existing SQLite file first while the API is stopped. The relative ConnectionStrings__DefaultConnection=Data Source=creatorpulse.db resolves in backend/src/CreatorPulse.API. Use an absolute path to reuse a database located elsewhere. Preserve the original Windows user profile and Data Protection key ring to decrypt prior credentials.
 
-Open http://localhost:4200 and check http://localhost:5078/health and http://localhost:8000/health. Use localhost throughout the browser flow. The local launcher overrides AI_SERVICE_URL to http://localhost:8000 and generates an ephemeral shared AI_SERVICE_AUTH_TOKEN when blank or a placeholder. For Compose set a strong, unique random AI_SERVICE_AUTH_TOKEN, then run docker compose up --build. Compose keeps FastAPI internal and persists the database and key ring in backend-data.
+Open http://localhost:4200 and check http://localhost:5078/health and http://localhost:8000/health. Use localhost throughout the browser flow. The local launcher overrides AI_SERVICE_URL to http://127.0.0.1:8000 and generates an ephemeral shared AI_SERVICE_AUTH_TOKEN when blank or a placeholder. For Compose set a strong, unique random AI_SERVICE_AUTH_TOKEN, then run docker compose up --build. Compose keeps FastAPI internal and persists the database and key ring in backend-data.
 
 Register with your name, email and matching passwords. Google application sign-in is disabled. Existing external-only users must retain their original row and GUID. For recovery, the local operator must independently verify the original owner and their internal GUID. Stop the API first. In backend/src/CreatorPulse.API run the following in an interactive console under the same Windows account with the same ConnectionStrings__DefaultConnection. Replace USER_GUID with the verified GUID. This command does not read the root .env automatically.
 
@@ -27,7 +27,16 @@ Enable YouTube Data API v3 and YouTube Analytics API. Configure OAuth consent, a
 
 Set YouTube__ClientId, YouTube__ClientSecret and YouTube__RedirectUri accordingly. YouTube__ApiKey is required only for public watchlist lookup. Restrict it to the Data API. Frontend__Origin must be http://localhost:4200. Do not substitute 127.0.0.1. Restart after editing. In Connected Accounts choose YouTube, select a Google account and grant read access. The callback discovers channels under that grant. When the grant returns multiple channels select one in the app within five minutes. The protected grant expires on server restart. Reconnect for new scopes. Account activity shows available watch minutes and country views for the last 28 complete UTC dates. API processing lag can shorten coverage. Missing reports remain unavailable.
 
-## Instagram
+## Instagram Unified Login via Facebook Login for Business
+
+Set Meta__AppId and Meta__AppSecret to the Facebook app credentials. Set Meta__ConfigId to the business login configuration ID and Meta__InstagramRedirectUri to the exact HTTPS website root including the trailing slash. Register that same root in Valid OAuth Redirect URIs. Grant instagram_basic and select one professional Instagram account per connection. The API requests GET /me/assigned_instagram_accounts?fields=id on graph.facebook.com and reads the returned IDs directly. No Facebook Page list permission is needed. instagram_manage_comments is optional and used only for permitted reads with sampling enabled. Insights remain unavailable without the corresponding permission. Reauthorize when the Facebook grant expires or is revoked. If Facebook omits the final token lifetime or reports zero, CreatorPulse records an unknown expiry. Connection still requires successful permission, assigned account and Instagram profile checks. Each sync requires authorized Graph access.
+
+Build the API with dotnet build backend/src/CreatorPulse.API -c Release. After building Angular run .\scripts\start-local.ps1 -Compiled -BuildConfiguration Release. Point ngrok at 5078 with inspection disabled. Start sign-in on the public website so the same session cookie reaches the root callback. The API handles the code before serving Angular. Do not paste a fixed state or authorization code into configuration.
+
+## Instagram via direct Instagram Login
+
+Leave Meta__ConfigId empty for this flow.
+
 
 Configure Instagram API with Instagram Login for a Business or Creator account. Personal accounts need conversion. Add the professional account as a tester and accept its invitation. Configure Meta__AppId and Meta__AppSecret with Instagram product credentials. Set Meta__InstagramRedirectUri to the exact registered value:
 
@@ -38,7 +47,9 @@ If the dashboard rejects HTTP localhost, use an approved HTTPS development origi
     Meta__Insights=true
     Sync__Comments=true
 
-Enable only after confirming eligibility for the additional permissions, storage and processing. Reconnect to change scopes. Insights requests instagram_business_manage_insights. Comment sampling requests instagram_business_manage_comments, which bundles broader moderation capabilities. CreatorPulse only reads comments. No publishing, messaging or comment mutation endpoints exist. If permission confirmation is absent, the adapter falls back to basic access. Sampled text and per-account pseudonymous participation identifiers remain local. Up to 50 comments per item are read on each of the latest five items. The English keyword estimates can misread sarcasm and other languages. A repeated text pattern is not proof of automation. Instagram competitor lookup and individual viewer tracking are unavailable.
+For the Home sentiment panel, set `Sync__SampleAuthorizedComments=true` to sample with existing grants only. Leave `Sync__Comments=false` to avoid requesting additional Instagram permissions. Restart the local services after changing this setting. The scheduler refreshes eligible accounts within the normal sync limits. Home combines the latest available comment samples by count across accounts. Its publication date filter does not apply to these samples. Missing samples are excluded and neutral includes unclassified comments.
+
+Enable only after confirming eligibility for the additional permissions, storage and processing. Reconnect to change scopes. Insights requests instagram_business_manage_insights. Comment sampling requests instagram_business_manage_comments, which bundles broader moderation capabilities. CreatorPulse only reads comments. No publishing, messaging or comment mutation endpoints exist. If permission confirmation is absent, the adapter falls back to basic access. Sampled text and per-account pseudonymous participation identifiers remain local. Up to 50 comments per item are read on up to five synced items, prioritizing those with the most comments. This sample favors active discussions. The multilingual keyword estimates can misread sarcasm and other languages. A repeated text pattern is not proof of automation. Instagram competitor lookup and individual viewer tracking are unavailable.
 
 ## Local account memory
 
@@ -73,4 +84,27 @@ With the local dependencies installed, run these commands from the root:
     Pop-Location
     ./scripts/test-browser.ps1
 
-The browser script expects Google Chrome installed and uses headless Playwright. It starts isolated services on ports 18000, 15078 and 14200 using smoke-local.db, an ephemeral internal token and demo mode. It starts the browser suite only after verifying all health checks and a real request through the dev proxy and local workflow. No social credentials or Gemini key are needed. Browser requests to external hosts are blocked. Results include a mocked competitor view. No consent screen is automated.
+The browser script uses Playwright Firefox headlessly by default. It starts FastAPI on 18000 and serves the compiled Angular client and ASP.NET API on 14200, using isolated smoke-local.db, an ephemeral internal token and demo mode. Run python scripts/smoke.py separately to check the development proxy on 14200 with the isolated API on 15078. No social credentials or Gemini key are needed. Browser requests to external hosts are blocked. Results include a mocked competitor view. No consent screen is automated.
+
+## Local operating limits
+
+Keep the API and internal service running for daily work. Sync__Zone defaults to Asia/Kolkata and Sync__Time to 07:00. Sync__Pages sets the recent page budget from 1 to 10 per account. Three pages of 50 give the default upper bound of 150 items. Increasing this uses additional provider quota. The workflow still receives at most 150 items. This is a rolling refresh and may miss changes to older posts. Sync__Comments stays off unless you have verified permission and processing rights.
+
+The scheduler claims a persistent report job separately from data sync. The first attempt and up to three retries survive restart. The next successful refresh creates a fresh job. Inspect account activity and the SQLite job state to distinguish them.
+
+    SELECT AccountId, Status, Attempts, datetime(NextAttempt, 'unixepoch') FROM BriefingJobs;
+
+Comment sampling is optional. The limited multilingual dictionary covers English, Hindi, Spanish, German and French. Each percentage divides the category count by the number of nonempty sampled comments. Neutral includes unknown and ambiguous cases. Undated comments count towards the sample but cannot establish a date. Repeated participation counts only an available pseudonymous author on at least two distinct items in the same sample.
+
+## Playwright demonstration
+
+    ./scripts/test-browser.ps1
+    ./scripts/test-browser.ps1 -Tour -Visible
+
+The second command runs the slower visible walkthrough. Record only the Firefox window, starting on the empty login page. It uses the demo account and labeled mock leaderboard. The full suite also runs a separate synthetic sign-up and login with tracing, video and automatic screenshots disabled. The explicit captures are saved in artifacts/studio. No external social page is automated. Close any prior test instances before starting.
+
+## Configuration checklist
+
+Use the placeholders and comments in .env.example. The ordinary Windows launcher loads the ignored root .env. Do not paste keys into chat or set Angular variables. For a new installation use the setup script to copy the template. The browser origin is Frontend__Origin=http://localhost:4200. Leave AI_PROVIDER=demo for local-only operation. Configure AI_SERVICE_AUTH_TOKEN for Docker or use the generated Windows process token. Sync__Pages defaults to 3. LOCAL_EMBEDDING_MODEL is optional and must refer to a trusted local directory. Avoid supplying a remote model ID.
+
+Provider references include [YouTube Analytics](https://developers.google.com/youtube/analytics/channel_reports), [YouTube comment threads](https://developers.google.com/youtube/data/reference/rest/v3/commentThreads/list), [Instagram media insights](https://www.postman.com/meta/instagram/request/hsmnw86/media-insights) and [Instagram platform changes](https://developers.facebook.com/docs/instagram/platform/instagram-api/changelog/).

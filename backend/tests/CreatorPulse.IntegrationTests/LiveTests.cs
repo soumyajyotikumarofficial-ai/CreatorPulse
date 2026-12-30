@@ -55,6 +55,7 @@ public class LiveTests
     {
         public int Refreshes;
         public int Reports;
+        public bool FailFirst;
         public HttpClient CreateClient(string name) => new(this,false) { BaseAddress = new Uri("http://localhost:8000") };
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -69,6 +70,7 @@ public class LiveTests
             if (path == "/workflow")
             {
                 Reports++;
+                if (FailFirst && Reports==1) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
                 var body = await request.Content!.ReadAsStringAsync(ct);
                 Assert.DoesNotContain("temporary-test-value",body);
                 Assert.DoesNotContain("author-id",body);
@@ -97,7 +99,19 @@ public class LiveTests
     }
 
     [Fact]
-    public async Task Sync_refreshes_credentials_persists_evidence_limits_retries_and_cascades()
+    public void Daily_windows_catch_up_after_a_restart()
+    {
+        var start = new DateTime(2026,12,28,7,0,0);
+        var time = new TimeOnly(7,0);
+        Assert.Equal(start.AddDays(-1),DailySync.WindowStart(start.AddMinutes(-1),time));
+        Assert.Equal(start,DailySync.WindowStart(start,time));
+        Assert.Equal(start,DailySync.WindowStart(start.AddHours(12),time));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sync_refreshes_credentials_persists_evidence_limits_retries_and_cascades(bool failFirst)
     {
         await using var db = new CreatorPulseDbContext(new DbContextOptionsBuilder<CreatorPulseDbContext>()
             .UseSqlite("Data Source=:memory:").Options);
@@ -115,14 +129,24 @@ public class LiveTests
             ExpiresAtUtc=DateTimeOffset.UtcNow.AddHours(-2)};
         db.Add(credential);
         await db.SaveChangesAsync();
-        using var fake = new FixtureProvider();
+        using var fake = new FixtureProvider { FailFirst=failFirst };
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
             {["Sync:Comments"]="true",["YouTube:ClientId"]="fixture",["YouTube:ClientSecret"]="fixture"}).Build();
         var sync = new AccountSync(db,config,fake,provider);
         await sync.Run(channel,default);
         await sync.Run(channel,default);
         Assert.Equal(1,fake.Refreshes);
-        Assert.Equal(1,fake.Reports);
+        if (failFirst)
+        {
+            await sync.RetryReport(channel,default);
+            Assert.Equal(1,fake.Reports);
+            await db.Database.ExecuteSqlRawAsync("UPDATE BriefingJobs SET NextAttempt=0");
+            var restarted = new AccountSync(db,config,fake,provider);
+            await restarted.RetryReport(channel,default);
+        }
+        await sync.RetryReport(channel,default);
+        Assert.Equal(failFirst ? 2 : 1,fake.Reports);
+        Assert.Equal(1,fake.Refreshes);
         Assert.NotEqual("temporary-test-value",credential.EncryptedAccessToken);
         Assert.Equal("temporary-test-value",protector.Unprotect(credential.EncryptedAccessToken));
         Assert.Null(channel.Followers);
