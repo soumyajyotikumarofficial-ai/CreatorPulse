@@ -80,5 +80,15 @@ public sealed class CreatorPulseDbContext(DbContextOptions<CreatorPulseDbContext
             .WithOne()
             .HasForeignKey<SocialAccountCredential>(credential => credential.SocialAccountId)
             .OnDelete(DeleteBehavior.Cascade);
+        if (Database.IsNpgsql())
+        {
+            // Match the unquoted identifiers used in the reporting queries.
+            foreach (var entity in modelBuilder.Model.GetEntityTypes())
+            {
+                entity.SetTableName(entity.GetTableName()!.ToLowerInvariant());
+                foreach (var property in entity.GetProperties())
+                    property.SetColumnName(property.Name.ToLowerInvariant());
+            }
+        }
     }
 }

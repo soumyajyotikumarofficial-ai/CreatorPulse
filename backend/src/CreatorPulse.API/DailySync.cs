@@ -29,10 +29,11 @@ public sealed class DailySync(IServiceScopeFactory scopes, IConfiguration config
                 var db = lookup.ServiceProvider.GetRequiredService<CreatorPulseDbContext>();
                 if (lastCleanup != DateOnly.FromDateTime(now))
                 {
-                    await db.Database.ExecuteSqlRawAsync("""
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""
                         DELETE FROM CreatorNotes WHERE Created < unixepoch()-7776000;
-                        DELETE FROM Evidence WHERE Day<date('now','-6 days');
-                        DELETE FROM DailyReports WHERE Day<date('now','-6 days');
+                        DELETE FROM TrackedIdeas WHERE Created < unixepoch()-2419200;
+                        DELETE FROM Evidence WHERE Day<{DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-6))};
+                        DELETE FROM DailyReports WHERE Day<{DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-6))};
                         DELETE FROM Watchlist WHERE julianday(Updated)<julianday('now','-28 days');
                         DELETE FROM MetricSnapshots WHERE julianday(CapturedAtUtc)<julianday('now','-28 days')
                           AND SocialContentId IN (SELECT p.Id FROM SocialContent p JOIN SocialAccounts a ON a.Id=p.SocialAccountId WHERE a.Mode='Live');
@@ -56,13 +57,13 @@ public sealed class DailySync(IServiceScopeFactory scopes, IConfiguration config
                         var needsSample = AccountSync.ShouldSampleComments(config, account) &&
                             account.LastSyncedAtUtc is {} synced && synced < DateTimeOffset.UtcNow.AddMinutes(-15) &&
                             await context.Database.SqlQuery<int>($"""
-                                SELECT CASE WHEN json_extract(Body,'$.facts.commentSelection')='most-commented' THEN 1 ELSE 0 END AS Value
+                                SELECT CASE WHEN json_extract(Body,'$.facts.commentSelection')='most-commented' THEN 1 ELSE 0 END AS "Value"
                                 FROM Evidence WHERE AccountId={id} ORDER BY Day DESC LIMIT 1
                                 """).FirstOrDefaultAsync(ct) == 0;
                         if (!needsSample && account.LastSyncedAtUtc is {} last && TimeZoneInfo.ConvertTime(last, zone).DateTime >= due)
                         {
                             if (await context.Database.SqlQuery<int>($"""
-                                SELECT COUNT(*) AS Value FROM BriefingJobs WHERE AccountId={id}
+                                SELECT CAST(COUNT(*) AS INTEGER) AS "Value" FROM BriefingJobs WHERE AccountId={id}
                                 AND Status IN ('Pending','Generating') AND NextAttempt<=unixepoch() AND Attempts<4
                                 """).SingleAsync(ct) > 0)
                                 await scope.ServiceProvider.GetRequiredService<AccountSync>().RetryReport(account, ct);

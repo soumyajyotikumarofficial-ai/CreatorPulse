@@ -213,3 +213,14 @@ def test_single_comment_on_older_post():
     assert report["audience"]["sample"] == report["audience"]["positive"] == 1
     assert report["per_item"]["7"]["standout"]["occurrences"] == 1
     assert report["per_item"]["7"]["sample"] == 1
+
+
+def test_progress_is_emitted_by_graph_and_ends_with_validated_brief(monkeypatch):
+    import json
+    monkeypatch.setenv("AI_PROVIDER", "demo")
+    r=client.post("/workflow-progress", json={"account_id":"test","platform":"YouTube",
+        "content":[{"title":"Learn arrays","views":12}]})
+    events=[json.loads(line) for line in r.text.splitlines()]
+    assert [e["completed"] for e in events[:-1]]==[1,2,3,4,5]
+    first=events[-1]["result"]["recommendations"][0]
+    assert first["hook"] and first["measure"] and first["evidence"]

@@ -29,13 +29,13 @@ Set YouTube__ClientId, YouTube__ClientSecret and YouTube__RedirectUri accordingl
 
 ## Instagram Unified Login via Facebook Login for Business
 
-Set Meta__AppId and Meta__AppSecret to the Facebook app credentials. Set Meta__ConfigId to the business login configuration ID and Meta__InstagramRedirectUri to the exact HTTPS website root including the trailing slash. Register that same root in Valid OAuth Redirect URIs. Grant instagram_basic and select one professional Instagram account per connection. The API requests GET /me/assigned_instagram_accounts?fields=id on graph.facebook.com and reads the returned IDs directly. No Facebook Page list permission is needed. instagram_manage_comments is optional and used only for permitted reads with sampling enabled. Insights remain unavailable without the corresponding permission. Reauthorize when the Facebook grant expires or is revoked. If Facebook omits the final token lifetime or reports zero, CreatorPulse records an unknown expiry. Connection still requires successful permission, assigned account and Instagram profile checks. Each sync requires authorized Graph access.
+Set Meta__LoginMode=Facebook so missing configuration cannot silently select direct Instagram Login. Set Meta__AppId and Meta__AppSecret to the Facebook app credentials. Set Meta__ConfigId to the business login configuration ID and Meta__InstagramRedirectUri to the exact HTTPS website root including the trailing slash. Register that same root in Valid OAuth Redirect URIs. Grant instagram_basic and select one professional Instagram account per connection. The API requests GET /me/assigned_instagram_accounts?fields=id on graph.facebook.com and reads the returned IDs directly. No Facebook Page list permission is needed. instagram_manage_comments is optional and used only for permitted reads with sampling enabled. Insights remain unavailable without the corresponding permission. Reauthorize when the Facebook grant expires or is revoked. If Facebook omits the final token lifetime or reports zero, CreatorPulse records an unknown expiry. Connection still requires successful permission, assigned account and Instagram profile checks. Each sync requires authorized Graph access.
 
 Build the API with dotnet build backend/src/CreatorPulse.API -c Release. After building Angular run .\scripts\start-local.ps1 -Compiled -BuildConfiguration Release. Point ngrok at 5078 with inspection disabled. Start sign-in on the public website so the same session cookie reaches the root callback. The API handles the code before serving Angular. Do not paste a fixed state or authorization code into configuration.
 
 ## Instagram via direct Instagram Login
 
-Leave Meta__ConfigId empty for this flow.
+Leave Meta__LoginMode and Meta__ConfigId empty for this flow.
 
 
 Configure Instagram API with Instagram Login for a Business or Creator account. Personal accounts need conversion. Add the professional account as a tester and accept its invitation. Configure Meta__AppId and Meta__AppSecret with Instagram product credentials. Set Meta__InstagramRedirectUri to the exact registered value:

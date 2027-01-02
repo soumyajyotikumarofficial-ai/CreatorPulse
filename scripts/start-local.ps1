@@ -11,6 +11,16 @@ foreach ($line in Get-Content -LiteralPath (Join-Path $root '.env') -Encoding UT
         $settings[$Matches[1]] = $Matches[2].Trim().Trim('"').Trim("'")
     }
 }
+if (Test-Path -LiteralPath "$root\artifacts\pg-local\user\migrated") {
+    $pg = Join-Path $root 'artifacts\pg-local\user'
+    $bin = if ($env:PG_BIN) { $env:PG_BIN } else { 'C:\Program Files\PostgreSQL\16\bin' }
+    & "$bin\pg_ctl.exe" status -D "$pg\data" *> $null
+    if ($LASTEXITCODE -ne 0) {
+        & "$bin\pg_ctl.exe" start -D "$pg\data" -o '-h 127.0.0.1 -p 55433' -l "$pg\server.log" -w
+        if ($LASTEXITCODE -ne 0) { throw 'Local PostgreSQL failed to start.' }
+    }
+    $settings.ConnectionStrings__DefaultConnection = 'Host=127.0.0.1;Port=55433;Database=creatorpulse;Username=creatorpulse_app;Timezone=UTC;Timeout=180;Command Timeout=180;Password=' + [IO.File]::ReadAllText("$pg\app-password").Trim()
+}
 if ($Gemini) {
     $settings.AI_PROVIDER = 'gemini'
     if ($Model) { $settings.GEMINI_MODEL = $Model }

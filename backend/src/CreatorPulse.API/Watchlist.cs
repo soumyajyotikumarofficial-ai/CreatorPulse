@@ -10,7 +10,7 @@ using CreatorPulse.Application;
 namespace CreatorPulse.API;
 
 public sealed record Channel(string ChannelId, string Name, string? Image, long? Subscribers, string Updated,
-    string? Title = null,string? Published = null,long? Views = null,long? Likes = null,long? Comments = null);
+    string? Title = null,string? Published = null,long? Views = null,long? Likes = null,long? Comments = null,long? Posts = null);
 public sealed record WatchRequest(string Handle);
 
 public static class Watchlist
@@ -19,51 +19,23 @@ public static class Watchlist
     {
         var owner = Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
         return db.SocialAccounts.AnyAsync(a => a.Id == id && a.UserId == owner &&
-            a.Platform == SocialPlatform.YouTube && a.Mode == "Live");
+            a.Mode == "Live");
     }
 
     public static void MapWatchlist(this WebApplication app)
     {
         var group = app.MapGroup("/api/accounts/{id:guid}/competitors").RequireAuthorization();
-        group.MapGet("/suggestion", async (Guid id, ClaimsPrincipal user, CreatorPulseDbContext db,
-            ISocialDataRepository repository, IConfiguration config, IHttpClientFactory clients,
-            IMemoryCache cache, CancellationToken ct) =>
-        {
-            if (!await Owns(db,user,id)) return Results.NotFound();
-            var owner = Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
-            var account = await repository.GetAccountAsync(owner,id.ToString(),ct);
-            if (account is null || string.IsNullOrWhiteSpace(config["YouTube:ApiKey"])) return Results.NoContent();
-            var posts = await repository.GetContentAsync(owner,id.ToString(),null,null,null,ct);
-            var query = SearchTerms(posts.Take(12).Select(p => p.Title));
-            if (posts.Count > 0 && query.Length == 0) return Results.NoContent();
-            var cacheKey = ("creator-pick", owner, id, query);
-            var suggestion = await cache.GetOrCreateAsync(cacheKey, async entry =>
-            {
-                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(15);
-                using var client = clients.CreateClient();
-                client.Timeout = TimeSpan.FromSeconds(12);
-                try
-                {
-                    var channel = query.Length == 0
-                        ? await Lookup(client,config,"forHandle","MrBeast",ct)
-                        : await RelatedChannel(client,config,query,account.ExternalId,ct);
-                    if (channel == null || channel.ChannelId == account.ExternalId) return null;
-                    entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(24);
-                    return new SuggestedChannel(channel,query);
-                }
-                catch (Exception ex) when (!ct.IsCancellationRequested &&
-                    ex is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException)
-                {
-                    return null;
-                }
-            });
-            return suggestion is null ? Results.NoContent() : Results.Ok(suggestion);
-        });
+        app.MapGet("/api/accounts/{id:guid}/original/{post:guid}", (Guid id,Guid post, ClaimsPrincipal user,
+            InstagramDiscovery service,CancellationToken ct)=>service.Original(id,post,user,ct)).RequireAuthorization();
+        app.MapGet("/api/trending", Discovery.Trending).RequireAuthorization();
+        app.MapGet("/api/accounts/{id:guid}/hashtag", (Guid id,string tag, ClaimsPrincipal user,
+            InstagramDiscovery service,CancellationToken ct)=>service.Hashtag(id,tag,user,ct)).RequireAuthorization();
+        group.MapGet("/suggestions", Discovery.Peers);
         group.MapGet("", async (Guid id, ClaimsPrincipal user, CreatorPulseDbContext db) =>
         {
             if (!await Owns(db,user,id)) return Results.NotFound();
             return Results.Ok(await db.Database.SqlQuery<Channel>(
-                $"SELECT ChannelId,Name,Image,Subscribers,Updated,Title,Published,Views,Likes,Comments FROM Watchlist LEFT JOIN CompetitorVideos USING(AccountId,ChannelId) WHERE AccountId={id} ORDER BY Subscribers DESC").ToListAsync());
+                $"SELECT ChannelId,Name,Image,Subscribers,Updated,Title,Published,Views,Likes,Comments,Posts FROM Watchlist LEFT JOIN CompetitorVideos USING(AccountId,ChannelId) WHERE AccountId={id} ORDER BY Subscribers DESC NULLS LAST").ToListAsync());
         });
         group.MapDelete("/{channel}", async (Guid id, string channel, ClaimsPrincipal user, CreatorPulseDbContext db) =>
         {
@@ -71,7 +43,7 @@ public static class Watchlist
             await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM Watchlist WHERE AccountId={id} AND ChannelId={channel}");
             return Results.NoContent();
         }).AddEndpointFilter<CsrfValidationEndpointFilter>();
-        group.MapPost("", async (Guid id, WatchRequest input, ClaimsPrincipal user, CreatorPulseDbContext db,
+        group.MapPost("", async (Guid id, WatchRequest input, InstagramDiscovery instagram, ClaimsPrincipal user, CreatorPulseDbContext db,
             IConfiguration config, IHttpClientFactory clients, CancellationToken ct) =>
         {
             if (!await Owns(db,user,id)) return Results.NotFound();
@@ -80,21 +52,28 @@ public static class Watchlist
             using var client = clients.CreateClient();
             try
             {
-                var row = await Lookup(client,config,"forHandle",handle,ct);
+                var byId = Regex.IsMatch(handle, "^UC[A-Za-z0-9_-]{22}$");
+                var account = await db.SocialAccounts.SingleAsync(a=>a.Id==id,ct);
+                var row = account.Platform==SocialPlatform.Instagram ?
+                    await instagram.Lookup(account,handle.TrimStart('@').ToLowerInvariant(),ct) :
+                    await Lookup(client,config,byId ? "id" : "forHandle",handle,ct);
                 if (row == null) return Results.NotFound();
+                if (await db.SocialAccounts.AnyAsync(a=>a.Id==id && a.ExternalId==row.ChannelId,ct))
+                    return Results.BadRequest();
                 var limit = Math.Clamp(config.GetValue("Watchlist:Limit",5),1,20);
                 var inserted = await db.Database.ExecuteSqlInterpolatedAsync($"""
-                    INSERT OR IGNORE INTO Watchlist SELECT {id},{row.ChannelId},{row.Name},{row.Image},{row.Subscribers},{row.Updated}
+                    INSERT INTO Watchlist(AccountId,ChannelId,Name,Image,Subscribers,Updated,Posts) SELECT {id},{row.ChannelId},{row.Name},{row.Image},{row.Subscribers},{row.Updated},{row.Posts}
                     WHERE (SELECT COUNT(*) FROM Watchlist WHERE AccountId={id}) < {limit}
+                    ON CONFLICT DO NOTHING
                     """, ct);
-                if (inserted == 1) await SaveVideo(db,id,row,ct);
+                if (inserted == 1 && account.Platform==SocialPlatform.YouTube) await SaveVideo(db,id,row,ct);
                 return inserted == 1 ? Results.Ok(row) : Results.Conflict();
             }
             catch (HttpRequestException) { return Results.StatusCode(503); }
         }).AddEndpointFilter<CsrfValidationEndpointFilter>();
     }
 
-    public sealed record SuggestedChannel(Channel Channel, string Query);
+
 
     public static string SearchTerms(IEnumerable<string> titles)
     {
@@ -104,20 +83,7 @@ public static class Watchlist
             .GroupBy(w => w).OrderByDescending(g => g.Count()).Take(3).Select(g => g.Key));
     }
 
-    static async Task<Channel?> RelatedChannel(HttpClient client, IConfiguration config, string query, string ownId, CancellationToken ct)
-    {
-        var results = await PublicItems(client, config["YouTube:ApiKey"]!,
-            "search?part=snippet&type=video&maxResults=10&q=" + Uri.EscapeDataString(query), ct);
-        foreach (var video in results.EnumerateArray())
-        {
-            var channelId = video.GetProperty("snippet").GetProperty("channelId").GetString();
-            if (string.IsNullOrWhiteSpace(channelId) || channelId == ownId) continue;
-            return await Lookup(client,config,"id",channelId,ct);
-        }
-        return null;
-    }
-
-    static async Task<Channel?> Lookup(HttpClient client, IConfiguration config, string filter, string value, CancellationToken ct)
+    internal static async Task<Channel?> Lookup(HttpClient client, IConfiguration config, string filter, string value, CancellationToken ct)
     {
         var key = config["YouTube:ApiKey"];
         if (string.IsNullOrWhiteSpace(key)) throw new HttpRequestException();
@@ -155,7 +121,7 @@ public static class Watchlist
         return null;
     }
 
-    static async Task<JsonElement> PublicItems(HttpClient client,string key,string path,CancellationToken ct)
+    internal static async Task<JsonElement> PublicItems(HttpClient client,string key,string path,CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get,"https://youtube.googleapis.com/youtube/v3/"+path);
         request.Headers.Add("X-Goog-Api-Key",key);
@@ -166,22 +132,27 @@ public static class Watchlist
 
     static Task<int> SaveVideo(CreatorPulseDbContext db,Guid id,Channel row,CancellationToken ct) =>
         db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT OR REPLACE INTO CompetitorVideos SELECT {id},{row.ChannelId},{row.Title},{row.Published},{row.Views},{row.Likes},{row.Comments}
+            INSERT INTO CompetitorVideos SELECT {id},{row.ChannelId},{row.Title},{row.Published},{row.Views},{row.Likes},{row.Comments}
             WHERE EXISTS(SELECT 1 FROM Watchlist WHERE AccountId={id} AND ChannelId={row.ChannelId})
+            ON CONFLICT(AccountId,ChannelId) DO UPDATE SET Title=excluded.Title, Published=excluded.Published,
+                Views=excluded.Views, Likes=excluded.Likes, Comments=excluded.Comments
             """,ct);
 
-    public static async Task Refresh(CreatorPulseDbContext db, Guid id, HttpClient client, IConfiguration config, CancellationToken ct)
+    public static async Task Refresh(CreatorPulseDbContext db, Guid id, HttpClient client, IConfiguration config, CancellationToken ct, InstagramDiscovery? instagram=null)
     {
-        var channels = await db.Database.SqlQuery<string>($"SELECT ChannelId AS Value FROM Watchlist WHERE AccountId={id}").ToListAsync(ct);
+        var channels = await db.Database.SqlQuery<string>($"SELECT ChannelId AS \"Value\" FROM Watchlist WHERE AccountId={id}").ToListAsync(ct);
+        if (channels.Count==0) return;
+        var account=await db.SocialAccounts.SingleAsync(a=>a.Id==id,ct);
         var failures = 0;
         foreach (var channel in channels)
         {
             try
             {
-                var row = await Lookup(client,config,"id",channel,ct);
+                var row = instagram==null ? await Lookup(client,config,"id",channel,ct)
+                    : await instagram.Lookup(account,channel,ct);
                 if (row == null) { failures++; continue; }
-                await SaveVideo(db,id,row,ct);
-                await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE Watchlist SET Name={row.Name},Image={row.Image},Subscribers={row.Subscribers},Updated={row.Updated} WHERE AccountId={id} AND ChannelId={channel}",ct);
+                if(account.Platform==SocialPlatform.YouTube) await SaveVideo(db,id,row,ct);
+                await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE Watchlist SET Name={row.Name},Image={row.Image},Subscribers={row.Subscribers},Posts={row.Posts},Updated={row.Updated} WHERE AccountId={id} AND ChannelId={channel}",ct);
             }
             catch (HttpRequestException ex) when ((int?)ex.StatusCode is 403 or 429)
             {

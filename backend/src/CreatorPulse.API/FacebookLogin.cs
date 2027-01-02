@@ -14,8 +14,18 @@ internal static class FacebookLogin
     }
 
     internal const string Graph = "https://graph.facebook.com/v23.0";
+    internal static bool Requested(IConfiguration config) =>
+        string.Equals(config["Meta:LoginMode"],"Facebook",StringComparison.OrdinalIgnoreCase)
+        || !string.IsNullOrWhiteSpace(config["Meta:ConfigId"]);
+
     internal static bool Enabled(IConfiguration config) =>
-        !string.IsNullOrWhiteSpace(config["Meta:ConfigId"]);
+        Requested(config) && config["Meta:ConfigId"] is {Length: >0} id && id.All(char.IsAsciiDigit)
+        && Uri.TryCreate(config["Meta:InstagramRedirectUri"],UriKind.Absolute,out var root)
+        && root.Scheme=="https" && root.PathAndQuery=="/" && root.Fragment=="" && root.UserInfo=="";
+
+    internal static bool MatchesHost(IConfiguration config, HttpRequest request) =>
+        Enabled(config) && string.Equals(request.Host.Value,new Uri(Redirect(config)).Authority,
+            StringComparison.OrdinalIgnoreCase);
 
     internal static string GraphFor(ConnectedSocialAccount account) =>
         account.GrantedScopes.Contains("instagram_basic") ? Graph : "https://graph.instagram.com";

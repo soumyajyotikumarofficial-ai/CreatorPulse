@@ -48,6 +48,25 @@ describe('AppComponent', () => {
     return fixture;
   }
 
+  it('groups the latest three posts per account and keeps empty accounts visible', () => {
+    const fixture = createComponent();
+    const app = fixture.componentInstance;
+    app.accounts.set(['a','b','c'].map(id=>({id,name:id,platform:'YouTube',mode:'Live',
+      handle:id,profileImage:'',followers:null,status:'Connected'})));
+    app.content.set([2,1,5,3,4].map(day=>({id:String(day),accountId:day===5?'b':'a',title:'Post '+day,
+      platform:'YouTube',format:'Video',publishedAt:'2026-12-0'+day,thumbnail:'',views:0,likes:null,
+      comments:null,reach:null,engagementRate:null,topics:[]})));
+    app.nav.set('Content Library');
+    fixture.detectChanges();
+    expect(app.library().map(g=>g.posts.map(p=>p.id))).toEqual([['4','3','2'],['5'],[]]);
+    expect(fixture.nativeElement.querySelectorAll('.library-group')).toHaveLength(3);
+    expect(fixture.nativeElement.textContent).toContain('No posts synced');
+    fixture.nativeElement.querySelector('.library-heading button').click();
+    expect(app.library()[0].posts).toHaveLength(4);
+    app.selected.set('b');
+    expect(app.library().map(g=>g.account.id)).toEqual(['b']);
+  });
+
   it('loads dashboard data through the backend API', () => {
     const fixture = createComponent();
     expect(fixture.componentInstance.authenticatedUser()?.displayName).toBe('Demo Creator');
@@ -70,7 +89,7 @@ describe('AppComponent', () => {
     expect(app.homeMix().slices[0].count).toBe(1);
     expect(app.homeAccounts().map(row=>row.total)).toEqual([80,null]);
     expect(fixture.nativeElement.querySelector('.home-report').textContent).toContain('80');
-    expect(fixture.nativeElement.querySelector('.home-ai').textContent).toContain('One video reviewed');
+    expect(fixture.nativeElement.querySelector('.home-ai').textContent).toContain('Opportunity radar');
   });
 
   it('weights sentiment by sampled comments and excludes inconsistent or missing results', () => {
@@ -141,16 +160,92 @@ describe('AppComponent', () => {
     app.setNav('Competitors');
     expect(app.selected()).toBe('a');
     http.expectOne('/api/accounts/a/competitors').flush([]);
-    http.expectOne('/api/accounts/a/competitors/suggestion').flush({query:'',channel:{
-      name:'MrBeast',channelId:'example',subscribers:null,updated:'2026-12-01'}});
+    http.expectOne('/api/accounts/a/competitors/suggestions').flush({topic:'',channels:Array.from({length:5},(_,i)=>({
+      name:'MrBeast',channelId:'example'+i,subscribers:null,updated:'2026-12-01'}))});
     http.match(() => true).forEach(r => {
       const url = r.request.url;
       r.flush(url === '/api/accounts' ? [account] : url.includes('history') ? {points:[]} :
         url.includes('content') ? [] : url.includes('briefing') ? null : {});
     });
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('SUGGESTED COMPETITOR');
+    expect(fixture.nativeElement.querySelectorAll('.peer').length).toBe(5);
     expect(fixture.nativeElement.textContent).toContain('MrBeast');
+  });
+
+  it('uses only measured posts from one account in the Home highlight',()=>{
+    const fixture=createComponent();
+    const app=fixture.componentInstance;
+    const account={id:'a',name:'Channel',handle:'channel',platform:'YouTube',mode:'Live',profileImage:'',followers:null,status:'Connected'};
+    app.accounts.set([account,{...account,id:'b'}]);
+    const post={id:'1',accountId:'a',platform:'YouTube',title:'Clip',format:'Video',thumbnail:'',
+      publishedAt:'2026-02-10',views:80,likes:null,comments:null,reach:null,engagementRate:null,topics:[]};
+    app.content.set([post,{...post,id:'2',views:20},{...post,id:'3',views:null},{...post,id:'4',accountId:'b',views:500}]);
+    fixture.detectChanges();
+    expect(app.homeHighlight()?.count).toBe(2);
+    expect(fixture.nativeElement.querySelector('.compact-brief h2').textContent).toContain('80%');
+    app.content.set([post]);
+    expect(app.homeHighlight()).toBeNull();
+  });
+
+  it('shows evidence in place of the previous suggestion during analysis',()=>{
+    const fixture=createComponent();
+    const app=fixture.componentInstance;
+    app.accounts.set([{id:'a',platform:'YouTube',mode:'Live',name:'Channel',handle:'@test',followers:0,status:'Connected',profileImage:''}]);
+    app.selected.set('a');
+    app.nav.set('Reports');
+    app.aiAnalysis.set({provider:'test',limitations:[],summary:'',recommendations:[{title:'Earlier suggestion',priority:'high',action:'Example',evidence:'Sample'}]});
+    app.aiLoading.set(true);
+    fixture.detectChanges();
+    const area=fixture.nativeElement.querySelector('.idea-copy');
+    expect(area.querySelector('.analysis-flow')).toBeTruthy();
+    expect(area.textContent).not.toContain('Earlier suggestion');
+    expect(area.textContent).not.toContain('reported comments');
+    app.aiLoading.set(false);
+    fixture.detectChanges();
+    expect(area.textContent).toContain('Earlier suggestion');
+  });
+
+  it('switches Trending by platform without selecting a channel or tinting Home',()=>{
+    const fixture=createComponent();
+    const app=fixture.componentInstance;
+    const profile={id:'ig',name:'Creator',handle:'@creator',platform:'Instagram',profileImage:'',
+      followers:null,status:'Connected',mode:'Live'};
+    app.setNav('Trending');
+    http.expectOne('/api/accounts').flush([profile]);
+    http.expectOne('/api/trending').flush({regions:[],code:null});
+    fixture.detectChanges();
+    const root=fixture.nativeElement;
+    expect(root.querySelector('.account-picker')).toBeNull();
+    expect(root.querySelector('.shell').dataset.platform).toBe('youtube');
+    root.querySelectorAll('.platform-tabs button')[1].click();
+    fixture.detectChanges();
+    expect(app.selected()).toBe('all');
+    expect(root.querySelector('.shell').dataset.platform).toBe('instagram');
+    app.nav.set('Overview');
+    fixture.detectChanges();
+    expect(root.querySelector('.shell').hasAttribute('data-platform')).toBe(false);
+  });
+
+  it('limits Instagram comparison to follower and post totals', () => {
+    const fixture=createComponent();
+    const app=fixture.componentInstance;
+    const account={id:'ig',name:'Creator',handle:'@creator',platform:'Instagram',profileImage:'',
+      followers:null,status:'Connected',mode:'Live'};
+    app.accounts.set([account]);
+    app.selected.set('ig');
+    app.nav.set('Competitors');
+    app.loading.set(false);
+    app.discovered.set({topic:'Curated profiles',channels:Array.from({length:5},(_,i)=>({
+      channelId:'creator'+i,name:'creator'+i,image:'',subscribers:null,updated:'',posts:i,likes:100
+    }))});
+    fixture.detectChanges();
+    const table=fixture.nativeElement.querySelector('.discovery');
+    expect(table.querySelectorAll('.peer').length).toBe(5);
+    expect(table.textContent).toContain('Followers');
+    expect(table.textContent).toContain('0Posts');
+    expect(table.textContent).not.toMatch(/Likes|Latest post|Comments|Views/);
+    app.peerMetric.set('posts');
+    expect(app.peerRows()[0].posts).toBe(4);
   });
 
   it('isolates the account chart and calculates medians from measured values only', () => {
@@ -167,7 +262,11 @@ describe('AppComponent', () => {
     expect(app.chart().points[0].value).toBe(12);
     expect(app.metricStats().find(s => s.metric==='views')?.median).toBe(6);
     expect(app.modeledReach()).toBeNull();
+    expect(fixture.nativeElement.querySelector('.reach-result')).toBeNull();
+    expect(app.displayedStats().some(s=>s.metric==='reach')).toBe(false);
     app.editReach('frequency','2');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.reach-result').textContent).toContain('Estimated reach');
     expect(app.modeledReach()).toBe(6);
     app.editReach('people','0');
     app.editReach('from','2025-02-01');
@@ -175,10 +274,12 @@ describe('AppComponent', () => {
     expect(app.studioReach()).toBeNull();
     app.editReach('to','2025-02-02');
     expect(app.studioReach()?.count).toBe(0);
+    expect(app.reachCard()?.value).toBe(0);
     app.selected.set('b');
     expect(app.reachInput()).toEqual({});
     app.selected.set('a');
     app.clearReach();
+    expect(app.reachCard()).toBeNull();
     expect(app.modeledReach()).toBeNull();
     expect(app.videoAnalysis().rate).toBeNull();
     app.content.set([{...post,comments:1},{...post,id:'y',views:4,likes:2,comments:0},
@@ -192,7 +293,7 @@ describe('AppComponent', () => {
     expect(app.chart().points).toHaveLength(0);
   });
 
-  it('keeps platform metrics separate and shows the report above analysis', () => {
+  it('keeps platform metrics separate and focuses the report on one experiment', () => {
     const fixture = createComponent();
     const app = fixture.componentInstance;
     for (const [platform, hidden] of [['Instagram', 'YouTube subscribers'], ['YouTube', 'Instagram followers']]) {
@@ -204,11 +305,18 @@ describe('AppComponent', () => {
       profileImage:'', followers:null, status:'Connected', mode:'Live'}]);
     app.selected.set('sample');
     app.nav.set('Reports');
+    app.aiAnalysis.set({provider:'local',summary:'Sample',limitations:[],recommendations:[
+      {title:'Try a walkthrough',action:'Explain the first step',evidence:'One post',priority:'Exploratory'},
+      {title:'Another angle',action:'Compare approaches',evidence:'One post',priority:'Exploratory'}
+    ]});
     fixture.detectChanges();
     const text = fixture.nativeElement.textContent;
     expect(text).toContain('Daily report');
-    expect(text.indexOf('AI analysis')).toBeGreaterThan(text.indexOf('Daily report'));
-    expect(text).toContain('cristiano');
+    expect(fixture.nativeElement.querySelector('.idea-copy h4').textContent).toContain('Try a walkthrough');
+    expect(fixture.nativeElement.querySelector('.idea-stage').textContent).toContain('View share unavailable');
+    expect(fixture.nativeElement.querySelector('.idea-fold').open).toBe(false);
+    expect(fixture.nativeElement.querySelector('.idea-fold').textContent).toContain('Another angle');
+    expect(text).not.toContain('cristiano');
   });
 
   it('shows an enabled YouTube connection action in the YouTube section when OAuth is configured', () => {

@@ -31,11 +31,11 @@ public static class EvidenceStore
             AND Created>unixepoch()-7776000 ORDER BY Created DESC LIMIT 50
             """).ToListAsync(ct);
 
-    public static async Task<List<JsonElement>> History(CreatorPulseDbContext db, Guid id, CancellationToken ct)
+    public static async Task<List<JsonElement>> History(CreatorPulseDbContext db, Guid id, CancellationToken ct, int limit=2)
     {
         var facts = await db.Database.SqlQuery<string>($"""
-            SELECT Body AS Value FROM Evidence WHERE AccountId={id} AND Day>=date('now','-6 days')
-            ORDER BY Day DESC LIMIT 2
+            SELECT Body AS "Value" FROM Evidence WHERE AccountId={id} AND Day>={DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-6))}
+            ORDER BY Day DESC LIMIT {limit}
             """).ToListAsync(ct);
         return facts.Select(f => JsonSerializer.Deserialize<JsonElement>(f)).ToList();
     }
@@ -45,7 +45,7 @@ public static class EvidenceStore
         facts.Followers = account.Followers;
         var data = JsonSerializer.Serialize(new { at = DateTimeOffset.UtcNow, facts }, Json);
         await db.Database.ExecuteSqlInterpolatedAsync(
-            $"INSERT OR REPLACE INTO Evidence VALUES ({account.Id},date('now'),{data})",ct);
+            $"INSERT INTO Evidence VALUES ({account.Id},CURRENT_DATE,{data}) ON CONFLICT(AccountId,Day) DO UPDATE SET Body=excluded.Body",ct);
     }
 
     public static async Task<object> Prepare(CreatorPulseDbContext db, SocialAccount account,
@@ -54,10 +54,10 @@ public static class EvidenceStore
         var id = Guid.Parse(account.Id);
         var history = await History(db,id,ct);
         var rivals = await db.Database.SqlQuery<string>($"""
-            SELECT Title AS Value FROM CompetitorVideos WHERE AccountId={id} AND Title IS NOT NULL LIMIT 20
+            SELECT Title AS "Value" FROM CompetitorVideos WHERE AccountId={id} AND Title IS NOT NULL LIMIT 20
             """).ToListAsync(ct);
         var prior = await db.Database.SqlQuery<string>($"""
-            SELECT Body AS Value FROM DailyReports WHERE AccountId={id} AND Day<date('now')
+            SELECT Body AS "Value" FROM DailyReports WHERE AccountId={id} AND Day<CURRENT_DATE
             ORDER BY Day DESC LIMIT 1
             """).ToListAsync(ct);
         return new
@@ -67,6 +67,7 @@ public static class EvidenceStore
             comments = history.Count == 0 ? Array.Empty<JsonElement>() :
                 history[0].GetProperty("facts").GetProperty("comments").EnumerateArray().ToArray(),
             notes = await Notes(db,id,ct), competitors = rivals,
+            experiments = account.Mode == "Live" ? await IdeaTracker.Read(db,id,ct) : [],
             previous = prior.Count == 0 ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(prior[0])
         };
     }
@@ -87,10 +88,10 @@ public static class EvidenceStore
         });
         group.MapGet("", async (Guid id, CreatorPulseDbContext db, CancellationToken ct) =>
         {
-            var history = await History(db,id,ct);
+            var history = await History(db,id,ct,limit:7);
             var notes = await Notes(db,id,ct);
             var briefing = await db.Database.SqlQuery<string>(
-                $"SELECT Status AS Value FROM BriefingJobs WHERE AccountId={id}").SingleOrDefaultAsync(ct);
+                $"SELECT Status AS \"Value\" FROM BriefingJobs WHERE AccountId={id}").SingleOrDefaultAsync(ct);
             var runs = await db.SynchronizationHistory.Where(x => x.SocialAccountId == id)
                 .Select(x => new { x.StartedAtUtc, x.Status, x.Error }).ToListAsync(ct);
             var rows = await (from s in db.MetricSnapshots join p in db.SocialContent on s.SocialContentId equals p.Id
@@ -105,11 +106,12 @@ public static class EvidenceStore
                         2*(g[1].Views-g[2].Views)/(g[1].CapturedAtUtc-g[2].CapturedAtUtc).TotalHours)
                 .Select(g => new { g[0].Title, gain=g[0].Views-g[1].Views, since=g[1].CapturedAtUtc, until=g[0].CapturedAtUtc })
                 .OrderByDescending(x => x.gain).FirstOrDefault();
-            return Results.Ok(new { briefing, history = history.Select(h => new {at=h.GetProperty("at"),
+            return Results.Ok(new { briefing, review = await WeeklyReview.Build(db,id,ct), experiments = await IdeaTracker.Read(db,id,ct), history = history.Select(h => new {at=h.GetProperty("at"),
                 facts = h.GetProperty("facts").EnumerateObject().Where(x=>x.Name!="comments")
                     .ToDictionary(x=>x.Name,x=>x.Value) }), renewed, notes = notes.Select(n => new { n.Id,n.Text }),
                 runs = runs.OrderByDescending(x=>x.StartedAtUtc).Take(5) });
         });
+        group.MapPost("/ideas/{idea:guid}", IdeaTracker.Link).AddEndpointFilter<CsrfValidationEndpointFilter>();
         group.MapPost("/notes", async (Guid id, NoteInput input, CreatorPulseDbContext db,
             IHttpClientFactory clients, CancellationToken ct) =>
         {

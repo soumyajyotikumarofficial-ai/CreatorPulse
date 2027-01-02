@@ -31,8 +31,14 @@ builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
     .AllowAnyHeader()
     .AllowAnyMethod()
     .AllowCredentials()));
+var connection = builder.Configuration.GetConnectionString("DefaultConnection") ?? "Data Source=creatorpulse.db";
 builder.Services.AddDbContext<CreatorPulseDbContext>(options =>
-    options.UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection") ?? "Data Source=creatorpulse.db"));
+{
+    if (connection.TrimStart().StartsWith("Host=", StringComparison.OrdinalIgnoreCase))
+        options.UseNpgsql(connection);
+    else
+        options.UseSqlite(connection);
+});
 builder.Services.AddDataProtection()
     .SetApplicationName("CreatorPulse");
 var dataProtectionKeysPath = builder.Configuration["DataProtection:KeysPath"];
@@ -129,11 +135,20 @@ if (builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>(
     builder.Services.AddSingleton(new Microsoft.Extensions.FileProviders.PhysicalFileProvider(assets));
 }
 builder.Services.AddScoped<AccountSync>();
+builder.Services.AddScoped<InstagramDiscovery>();
 var app = builder.Build();
 await using (var scope = app.Services.CreateAsyncScope())
 {
     var dbContext = scope.ServiceProvider.GetRequiredService<CreatorPulseDbContext>();
-    await dbContext.Database.MigrateAsync();
+    if (dbContext.Database.IsNpgsql())
+        await PostgresSchema.Initialize(dbContext);
+    else
+        await dbContext.Database.MigrateAsync();
+    if (args.Contains("--check-schema"))
+    {
+        Console.WriteLine($"Accounts: {await dbContext.SocialAccounts.CountAsync()}, snapshots: {await dbContext.MetricSnapshots.CountAsync()}");
+        return;
+    }
     if (args.Length == 2 && args[0] == "--recover-user")
     {
         await LocalRecovery.Run(scope.ServiceProvider.GetRequiredService<UserManager<CreatorPulseUser>>(), args[1]);
@@ -182,7 +197,7 @@ app.MapGet("/api/accounts/{id:guid}/briefing", async (Guid id, ClaimsPrincipal u
 {
     var owner = CurrentUserId(user);
     var reports = await db.Database.SqlQuery<string>($"""
-        SELECT Body AS Value FROM DailyReports JOIN SocialAccounts ON AccountId=Id
+        SELECT Body AS "Value" FROM DailyReports JOIN SocialAccounts ON AccountId=Id
         WHERE AccountId={id} AND UserId={owner} AND Day=date(LastSyncedAtUtc) AND EXISTS(SELECT 1 FROM BriefingJobs b WHERE b.AccountId=Id AND b.Status='Succeeded')
         """).ToListAsync();
     return reports.Count == 0 ? Results.NoContent() : Results.Content(reports[0], "application/json");
@@ -420,7 +435,7 @@ app.MapGet("/api/reports/daily", async (
         var likes = latest.Likes?.ToString() ?? "unavailable";
         var rate = latest.EngagementRate is {} value ? $"{value:0.0}%" : "unavailable";
         return Results.Ok(new DailyBriefing(
-            $"Posts in range: {items.Count}. Posts with engagement data: {measured.Length}. Compare similar posts before drawing conclusions.",
+            $"For {account?.Name ?? platform?.ToString() ?? "all accounts"}, {measured.Length} of {items.Count} posts in range have engagement data. Compare similar posts before drawing conclusions.",
             [new Recommendation($"Build on {latest.Title}", $"Try another {latest.Format} with a different opening. Compare both after the same amount of time.",
                 $"Latest post • views {views}, likes {likes}, engagement {rate}.", "Exploratory")], [], topics));
     }
@@ -442,7 +457,12 @@ app.MapGet("/api/reports/daily", async (
 app.MapPost("/api/feedback", (object feedback) =>
     Results.Accepted($"/api/feedback/{Guid.NewGuid():N}", new { Received = true }))
     .AddEndpointFilter<CsrfValidationEndpointFilter>();
+app.MapGet("/api/analysis-progress/{requestId:guid}", (Guid requestId, ClaimsPrincipal principal,
+    Microsoft.Extensions.Caching.Memory.IMemoryCache cache) =>
+    Results.Ok(cache.TryGetValue((CurrentUserId(principal),requestId),out var completed) ? completed : 0))
+    .RequireAuthorization();
 app.MapPost("/api/accounts/{id}/intelligence", async (
+    Guid? requestId, Microsoft.Extensions.Caching.Memory.IMemoryCache cache,
     string id,
     CreatorPulseDbContext db,
     DateOnly? fromDate,
@@ -468,13 +488,15 @@ app.MapPost("/api/accounts/{id}/intelligence", async (
         var accountKey = Guid.Parse(account.Id);
         if (await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO AnalysisLimits VALUES({accountKey},unixepoch()) ON CONFLICT(AccountId)
-            DO UPDATE SET Started=excluded.Started WHERE Started < unixepoch()-600
+            DO UPDATE SET Started=excluded.Started WHERE AnalysisLimits.Started < unixepoch()-600
             """,cancellationToken) != 1) return Results.StatusCode(429);
     }
     var payload = await EvidenceStore.Prepare(db, account, accountContent, cancellationToken);
 
     using var client = httpClientFactory.CreateClient("ai");
-    using var response = await client.PostAsJsonAsync("/workflow", payload, cancellationToken);
+    using var message = new HttpRequestMessage(HttpMethod.Post,requestId.HasValue ? "/workflow-progress" : "/workflow")
+        { Content=JsonContent.Create(payload) };
+    using var response = await client.SendAsync(message,HttpCompletionOption.ResponseHeadersRead,cancellationToken);
     if (!response.IsSuccessStatusCode)
     {
         return Results.Problem(
@@ -482,9 +504,26 @@ app.MapPost("/api/accounts/{id}/intelligence", async (
             statusCode: StatusCodes.Status503ServiceUnavailable);
     }
 
-    var result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
+    JsonElement result = default;
+    if (requestId is Guid key)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(120));
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(deadline.Token));
+        while (await reader.ReadLineAsync(deadline.Token) is string line)
+        {
+            var item=JsonSerializer.Deserialize<JsonElement>(line);
+            if (item.TryGetProperty("completed",out var step))
+                Microsoft.Extensions.Caching.Memory.CacheExtensions.Set(cache,(userId,key),step.GetInt32(),TimeSpan.FromMinutes(3));
+            if (item.TryGetProperty("result",out result)) break;
+        }
+        if (result.ValueKind!=JsonValueKind.Object) return Results.StatusCode(503);
+    }
+    else result = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
     using var document = JsonDocument.Parse(result.GetRawText());
     var objectElement = document.RootElement;
+    if (account.Mode == "Live")
+        await IdeaTracker.Remember(db,Guid.Parse(account.Id),objectElement,cancellationToken);
     var responseObject = new Dictionary<string, JsonElement>
     {
         ["provider"] = objectElement.GetProperty("provider").Clone(),

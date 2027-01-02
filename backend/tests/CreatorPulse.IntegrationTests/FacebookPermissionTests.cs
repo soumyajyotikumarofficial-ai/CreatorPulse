@@ -12,6 +12,29 @@ public class FacebookPermissionTests
     public void Reports_missing_grants(string grants, string? expected) =>
         Assert.Equal(expected, FacebookLogin.MissingPermission(grants.Split(',')));
 
+    [Fact]
+    public void Business_login_requires_a_configuration_and_matching_callback_host()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        Assert.False(FacebookLogin.Requested(config));
+        config["Meta:LoginMode"]="Facebook";
+        config["Meta:InstagramRedirectUri"]="https://studio.example/";
+        Assert.True(FacebookLogin.Requested(config));
+        Assert.False(FacebookLogin.Enabled(config));
+        config["Meta:ConfigId"]="456";
+        config["Meta:AppId"]="123";
+        var request=new Microsoft.AspNetCore.Http.DefaultHttpContext().Request;
+        request.Host=new Microsoft.AspNetCore.Http.HostString("localhost",4200);
+        Assert.False(FacebookLogin.MatchesHost(config,request));
+        request.Host=new Microsoft.AspNetCore.Http.HostString("studio.example");
+        Assert.True(FacebookLogin.MatchesHost(config,request));
+        var dialog=new Uri(FacebookLogin.Dialog(config,"fixture"));
+        Assert.Equal("www.facebook.com",dialog.Host);
+        Assert.Contains("config_id=456",dialog.Query);
+        config["Meta:InstagramRedirectUri"]="https://studio.example/api/providers/instagram/callback";
+        Assert.False(FacebookLogin.Enabled(config));
+    }
+
     private sealed class Graph(bool valid) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)

@@ -18,6 +18,8 @@ services:
       Sync__Zone: ${Sync__Zone:-Asia/Kolkata}
       Watchlist__Limit: ${Watchlist__Limit:-5}
       Frontend__Origin: ${Frontend__Origin:-http://localhost:4200}
+      Meta__LoginMode: ${Meta__LoginMode:-}
+      Meta__ConfigId: ${Meta__ConfigId:-}
       Meta__AppId: ${Meta__AppId:-}
       Meta__AppSecret: ${Meta__AppSecret:-}
       Meta__InstagramRedirectUri: ${Meta__InstagramRedirectUri:-http://localhost:5078/api/providers/instagram/callback}

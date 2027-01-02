@@ -14,7 +14,7 @@ using Microsoft.EntityFrameworkCore;
 namespace CreatorPulse.API;
 
 public sealed class AccountSync(CreatorPulseDbContext db, IConfiguration configuration,
-    IHttpClientFactory httpClientFactory, IDataProtectionProvider protectionProvider)
+    IHttpClientFactory httpClientFactory, IDataProtectionProvider protectionProvider, InstagramDiscovery? discovery = null)
 {
     private static readonly ConcurrentDictionary<Guid, byte> Running = new();
 
@@ -68,8 +68,11 @@ public sealed class AccountSync(CreatorPulseDbContext db, IConfiguration configu
             UPDATE BriefingJobs SET Status='Succeeded' WHERE AccountId={account.Id} AND Synced={account.LastSyncedAtUtc} AND Status='Generating'
             """,cancellationToken);
         if (current == 1)
+        {
+            await IdeaTracker.Remember(db,account.Id,data,cancellationToken);
             await db.Database.ExecuteSqlInterpolatedAsync(
-                $"INSERT OR REPLACE INTO DailyReports VALUES ({account.Id},date({account.LastSyncedAtUtc}),{body})", cancellationToken);
+                $"INSERT INTO DailyReports VALUES ({account.Id},date({account.LastSyncedAtUtc}),{body}) ON CONFLICT(AccountId,Day) DO UPDATE SET Body=excluded.Body", cancellationToken);
+        }
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -91,7 +94,7 @@ public sealed class AccountSync(CreatorPulseDbContext db, IConfiguration configu
                 return Results.StatusCode(429);
             var lease = await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO SyncLeases VALUES({account.Id},unixepoch()) ON CONFLICT(AccountId)
-                DO UPDATE SET Started=excluded.Started WHERE Started < unixepoch()-900
+                DO UPDATE SET Started=excluded.Started WHERE SyncLeases.Started < unixepoch()-900
                 """, cancellationToken);
             if (lease != 1) return Results.StatusCode(429);
             var history = new SynchronizationHistory
@@ -172,9 +175,10 @@ public sealed class AccountSync(CreatorPulseDbContext db, IConfiguration configu
                         account.Followers = followerCount;
                 }
 
-                if (account.Platform == SocialPlatform.YouTube)
                 {
-                    try { await Watchlist.Refresh(db, account.Id, client, configuration, cancellationToken); }
+                    var instagram=account.Platform==SocialPlatform.Instagram ?
+                        discovery : null;
+                    try { await Watchlist.Refresh(db, account.Id, client, configuration, cancellationToken,instagram); }
                     catch (Exception) when (!cancellationToken.IsCancellationRequested)
                     {
                         history.Error = "Competitor refresh unavailable.";
@@ -189,12 +193,14 @@ public sealed class AccountSync(CreatorPulseDbContext db, IConfiguration configu
                     await db.SaveChangesAsync(cancellationToken);
                     await EvidenceStore.Save(db,account,facts,cancellationToken);
                     await db.Database.ExecuteSqlInterpolatedAsync($"""
-                        INSERT OR REPLACE INTO ContentRefresh SELECT DISTINCT SocialContentId,unixepoch()
+                        INSERT INTO ContentRefresh SELECT DISTINCT SocialContentId,unixepoch()
                         FROM MetricSnapshots WHERE CapturedAtUtc >= {history.StartedAtUtc}
                         AND SocialContentId IN (SELECT Id FROM SocialContent WHERE SocialAccountId={account.Id})
+                        ON CONFLICT(ContentId) DO UPDATE SET Seen=excluded.Seen
                         """, cancellationToken);
                     await db.Database.ExecuteSqlInterpolatedAsync($"""
-                        INSERT OR REPLACE INTO BriefingJobs VALUES ({account.Id},{account.LastSyncedAtUtc},'Pending',0,0)
+                        INSERT INTO BriefingJobs VALUES ({account.Id},{account.LastSyncedAtUtc},'Pending',0,0)
+                        ON CONFLICT(AccountId) DO UPDATE SET Synced=excluded.Synced, Status='Pending', Attempts=0, NextAttempt=0
                         """,cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                 }

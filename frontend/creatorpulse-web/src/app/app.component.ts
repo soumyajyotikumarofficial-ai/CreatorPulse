@@ -1,11 +1,18 @@
-import { creatorSuggestion } from './creator-suggestion';
+import { Reading, recordVisit, trendLine } from './audience-history';
+import { MetricCounter } from './metric-counter';
 import { Component, computed, signal, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { HttpClient, HttpHeaders, HttpErrorResponse } from '@angular/common/http';
-import { catchError, forkJoin, of } from 'rxjs';
+import { catchError, forkJoin, of, timer, exhaustMap, finalize } from 'rxjs';
 
-interface PublicChannel {channelId:string;name:string;image:string;subscribers:number|null;updated:string;title?:string;published?:string;views?:number;likes?:number;comments?:number}
+interface PublicChannel {posts?:number|null;channelId:string;name:string;image:string;subscribers:number|null;updated:string;title?:string;published?:string;views?:number;likes?:number;comments?:number}
 
+interface RegionChart {
+  regions:{name:string;code:string}[];
+  code:string|null;
+  chart:{updated:string;videos:{id:string;creator:string;title:string;image:string|null;published:string;views:number|null;likes:number|null;comments:number|null}[]}|null;
+}
+interface Change {questions:number|null;start:string;matched:number;views:number|null;newPosts:number}
 interface SocialAccount {
   externalId?: string;
   id: string;
@@ -49,6 +56,9 @@ interface AuthOptions {
 }
 
 interface ProviderStatus {
+  instagramConfigured?:boolean;
+  facebookLoginRequired?:boolean;
+  instagramHostMismatch?:boolean;
   youTubeConfigured: boolean;
 }
 
@@ -86,7 +96,13 @@ interface Feedback {
   requests:number; repeated:number; from:string|null; through:string|null;
   questions:{text:string;count:number}[]; topics:string[];
 }
+interface IdeaTrial {
+  id:string; created:string; title:string; action:string; evidence:string;
+  postId:string|null; postTitle:string|null; views:number|null; median:number|null; peers:number; status:string;
+}
 interface Evidence {
+  review?:{since:string;until:string;previous:Change|null;week:Change|null;uploads:number;best:{title:string;views:number}|null;questions:number|null};
+  experiments?:IdeaTrial[];
   briefing?:string;
   history:{at:string; facts:{followers:number|null; publications:number|null; totalViews:number|null;
     watchMinutes:number|null; period:string|null; geography:Record<string,number>; missing:string[]}}[];
@@ -99,7 +115,7 @@ interface AiAnalysis {
   per_item?:Record<string,Feedback>;
   provider: string;
   summary: string;
-  recommendations: { title: string; action: string; evidence: string; priority: string }[];
+  recommendations: { title: string; action: string; evidence: string; priority: string; caution?:string; hook?:string;measure?:string }[];
   limitations: string[];
   analysisTimestampUtc?: string;
   dataSampleSize?: number;
@@ -108,7 +124,7 @@ interface AiAnalysis {
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule,MetricCounter],
   templateUrl: './app.component.html',
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: '../styles.css'
@@ -150,6 +166,55 @@ export class AppComponent {
   syncing = signal(false);
   notice = signal('');
   isDemo = computed(() => this.accounts().some(account => account.mode === 'Demo'));
+  visitMessage=signal('');
+  private visitKey='';
+  private baseline=new Map<string,number>();
+  private visitRows=signal<Record<string,Reading[]>>({});
+  private updateVisits(directory:SocialAccount[]){
+    const user=this.authenticatedUser();
+    if(!user)return;
+    if(user.id!==this.visitKey){
+      this.visitKey=user.id;
+      this.baseline.clear();
+    }
+    const series:Record<string,Reading[]>={};
+    const changes:{delta:number;text:string}[]=[];
+    for(const platform of ['youtube','instagram']){
+      const group=directory.filter(a=>a.mode==='Live' && a.platform.toLowerCase()===platform);
+      if(!group.length || group.some(a=>a.followers==null))continue;
+      const total=group.reduce((v,a)=>v+a.followers!,0);
+      const ids=group.map(a=>a.id).sort().join(',');
+      const rows=recordVisit('cp-audience-'+user.id+'-'+platform,ids,total);
+      series[platform]=rows;
+      if(!this.baseline.has(ids))this.baseline.set(ids,rows.at(-1)?.value===total && rows.at(-1)!.at>=this.visitStart ? rows.at(-2)?.value??total : total);
+      const delta=total-this.baseline.get(ids)!;
+      const name=platform==='youtube'?'YouTube subscribers':'Instagram followers';
+      if(delta)changes.push({delta,text:name+' '+(delta>0?'+':'')+delta.toLocaleString()+' since your last visit here'});
+    }
+    this.visitRows.set(series);
+    this.visitMessage.set(changes.sort((a,b)=>Math.abs(b.delta)-Math.abs(a.delta))[0]?.text??'');
+  }
+  private readonly visitStart=Date.now();
+  audienceLines=computed(()=>{
+    const data=this.visitRows();
+    const history=this.facts()?.history??[];
+    const account=history.flatMap(h=>h.facts.followers!=null && Number.isFinite(Date.parse(h.at))
+      ? [{at:Date.parse(h.at),value:h.facts.followers}]:[]);
+    return {
+      account:trendLine(account,'Synced audience'),
+      youtube:trendLine(data['youtube']??[],'YouTube subscribers · visits'),
+      instagram:trendLine(data['instagram']??[],'Instagram followers · visits')
+    };
+  });
+  analysisInput=computed(()=>{
+    const posts=this.archive().slice(0,150);
+    const measured=posts.filter(p=>p.views!=null);
+    const comments=posts.filter(p=>p.comments!=null);
+    const audience=this.aiAnalysis()?.audience;
+    return {count:posts.length,views:measured.length?measured.reduce((n,p)=>n+p.views!,0):null,
+      comments:comments.length?comments.reduce((n,p)=>n+p.comments!,0):null,
+      question:audience?.questions?.[0]?.text?.slice(0,96)};
+  });
   greeting = computed(() => {
     const hour = new Date().getHours();
     const salutation = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
@@ -162,6 +227,7 @@ export class AppComponent {
   youtubeAccountCount = computed(() =>
     this.accounts().filter(account => account.platform.toLowerCase() === 'youtube').length);
   selectedPlatform = computed(() => {
+    if (this.nav() === 'Trending') return this.trendPlatform();
     if (this.nav() === 'Instagram') return 'instagram';
     if (this.nav() === 'YouTube') return 'youtube';
     return this.selectedAccount()?.platform.toLowerCase() ?? null;
@@ -204,10 +270,23 @@ export class AppComponent {
     const median = n ? (values[Math.floor((n-1)/2)] + values[Math.floor(n/2)]) / 2 : null;
     return {metric, count:n, median, total:n ? values.reduce((a,b) => a+b,0) : null};
   }));
+  displayedStats=computed(()=>this.metricStats().filter(s=>s.metric!=='reach'||s.count>0));
+  reachCard=computed(()=>{
+    if(this.selectedAccount() && this.selectedPlatform()==='youtube'){
+      const report=this.studioReach();
+      if(report)return {label:'Unique reach',value:report.count,source:'YouTube Studio · '+report.from+' – '+report.to};
+    }
+    const measured=this.metricStats().find(s=>s.metric==='reach');
+    if(measured?.total!=null)return {label:'Published content reach',value:measured.total,source:'Summed across '+measured.count+' measured posts'};
+    const estimate=this.modeledReach();
+    if(this.selectedAccount() && this.selectedPlatform()==='youtube' && estimate!=null)
+      return {label:'Estimated reach',value:estimate,source:'Based on your assumed plays per person'};
+    return null;
+  });
   videoViews = computed(() => this.metricStats().find(s => s.metric === 'views')!);
   chart = computed(() => {
     const posts = this.filteredContent();
-    const metric = this.chosenMetric() ?? this.metricStats().find(s => s.count)?.metric ?? 'reach';
+    const metric = this.chosenMetric() ?? this.displayedStats().find(s => s.count)?.metric ?? 'views';
     const dates = new Map<string, number>();
     for (const post of posts) {
       const value = post[metric];
@@ -330,6 +409,26 @@ export class AppComponent {
       (this.selected() === 'all' || item.accountId === this.selected()));
   });
 
+  expandedLibrary = signal<string[]>([]);
+  library = computed(() => {
+    const query=this.search().trim().toLowerCase();
+    const posts = this.filteredContent().filter(p=>(!this.format() || p.format===this.format()) &&
+      (p.title??'').toLowerCase().includes(query));
+    const sort=this.sortBy();
+    return this.accounts().filter(a=>!this.platformFilter() || a.platform.toLowerCase()===this.platformFilter())
+      .filter(a => this.selected()==='all' || this.selected()===a.id)
+      .map(account => {
+        const ordered = posts.filter(p => p.accountId===account.id)
+          .sort((a,b) => (sort==='date'?0:(b[sort]??-1)-(a[sort]??-1)) ||
+            Date.parse(b.publishedAt)-Date.parse(a.publishedAt));
+        const expanded = this.expandedLibrary().includes(account.id);
+        return {account, count:ordered.length, expanded, posts:expanded ? ordered : ordered.slice(0,3)};
+      });
+  });
+  toggleLibrary(id:string) {
+    this.expandedLibrary.update(ids=>ids.includes(id) ? ids.filter(x=>x!==id) : [...ids,id]);
+  }
+
   facts = signal<Evidence|null>(null);
   choices = signal<{choice:string;name:string;handle:string}[]>([]);
   daily = signal<Record<string,AiAnalysis>>({});
@@ -412,19 +511,150 @@ export class AppComponent {
   }
   private revision = 0;
   archive = signal<ContentItem[]>([]);
-  discovered = signal<{channel:PublicChannel;query:string}|null>(null);
-  suggestion = computed(() => {
-    if (!this.selectedAccount() || this.competitors().length) return null;
-    const fallback = creatorSuggestion(this.selectedPlatform(), this.archive(), this.selectedAccount()?.handle ?? '');
-    const live = this.discovered();
-    if (!live || this.selectedPlatform() !== 'youtube') return fallback;
-    return {
-      handle: live.channel.name, url: 'https://www.youtube.com/channel/' + live.channel.channelId,
-      reason: live.query ? 'YouTube search match for “' + live.query + '” from your public video titles.' : fallback?.reason,
-      source: live.query ? '' : fallback?.source,
-      action: live.query ? 'Compare how this channel introduces its topic. Try a different opening using your own example.' : fallback?.action
-    };
+  postLabel(title:string) {
+    return title.replace(/^\s*#?\d{1,2}[^\w\s]+\s*/u,'').replace(/\s+\)/g,')').split('|')[0].trim() || title;
+  }
+  reportShare = computed(() => {
+    const measured = this.archive().filter(p => p.views != null && p.views >= 0);
+    const total = measured.reduce((sum,p)=>sum+p.views!,0);
+    if (!total) return null;
+    const top = measured.reduce((a,b)=>a.views!>=b.views! ? a : b);
+    return {top, total, count: measured.length, share:100*top.views!/total};
   });
+  trials = computed(()=> {
+    const all = this.facts()?.experiments ?? [];
+    const used = new Set(all.map(t=>t.postId));
+    return all.map(t=>({...t, candidates:this.archive().filter(p=>
+      !used.has(p.id) && Date.parse(p.publishedAt)>Date.parse(t.created))}));
+  });
+  recentTrials=computed(()=>{
+    const review=this.facts()?.review;
+    if(!review)return [];
+    return this.trials().filter(t=>{
+      const post=this.archive().find(p=>p.id===t.postId);
+      return [t.created,post?.publishedAt].some(d=>d && Date.parse(d)>Date.parse(review.since) && Date.parse(d)<=Date.parse(review.until));
+    });
+  });
+  private refreshTrials() {
+    const revision = this.revision;
+    this.http.get<Evidence>('/api/accounts/'+this.selected()+'/evidence').subscribe({
+      next:data=>{if(revision===this.revision) this.facts.set(data);},
+      error:()=>{if(revision===this.revision) this.notice.set('Could not refresh idea history.');}
+    });
+  }
+  linkIdea(id:string,postId:string|null) {
+    this.write('/api/accounts/'+this.selected()+'/evidence/ideas/'+id,{postId},()=>this.refreshTrials());
+  }
+  discovered = signal<{topic:string;channels:PublicChannel[]}|null>(null);
+  finding = signal(false);
+  peerMetric = signal<'posts'|'subscribers'|'views'|'likes'|'comments'>('subscribers');
+  peerRows = computed(()=>{
+    const pinned=this.competitors();
+    const saved=new Set(pinned.map(p=>p.channelId));
+    const matches=(this.discovered()?.channels??[]).filter(p=>!saved.has(p.channelId)).slice(0,5);
+    const key=this.peerMetric();
+    const rows=[...pinned,...matches].sort((a,b)=>(b[key]??-1)-(a[key]??-1));
+    const high=rows[0]?.[key]??0;
+    return rows.map(row=>({...row,watched:saved.has(row.channelId),width:high?100*(row[key]??0)/high:0}));
+  });
+  trendPlatform=signal<'youtube'|'instagram'>('youtube');
+  hasLive= computed(()=>this.accounts().some(a=>a.mode==='Live'));
+  instagramAccess=computed(()=>this.accounts().find(a=>a.mode==='Live' && a.platform.toLowerCase()==='instagram'));
+  switchTrend(platform:'youtube'|'instagram'){
+    ++this.trendRequest;
+    this.trendPlatform.set(platform);
+    this.trendError.set('');
+    this.trendLoading.set(false);
+    this.tag.set('');
+    this.tagPosts.set([]);
+    if(platform==='youtube' && this.hasLive())this.loadTrends();
+  }
+  trend = signal<RegionChart|null>(null);
+  trendLoading = signal(false);
+  trendError = signal('');
+  tagPosts = signal<{title:string;url:string;likes:number|null;comments:number|null}[]>([]);
+  tag = signal('');
+  private trendRequest=0;
+  loadTrends(country='') {
+    const seq=++this.trendRequest;
+    this.trendLoading.set(true);
+    this.trendError.set('');
+    this.tagPosts.set([]);
+    this.tag.set('');
+    const key='cp-region-'+this.authenticatedUser()?.id;
+    const region=country || localStorage.getItem(key) || '';
+    const query=new URLSearchParams();
+    if(region) query.set('country',region);
+    this.http.get<RegionChart>('/api/trending'+(region?'?'+query:'')).subscribe({
+      next:data=>{
+        if(seq!==this.trendRequest)return;
+        this.trend.set(data);
+        if(country) localStorage.setItem(key,country);
+        this.trendLoading.set(false);
+      },error:err=>{
+        if(seq!==this.trendRequest)return;
+        if(err.status===400 && region){localStorage.removeItem(key);this.loadTrends();return;}
+        this.trendError.set('Country charts unavailable. Check your YouTube API configuration and quota.');
+        this.trendLoading.set(false);
+      }
+    });
+  }
+  countryTag = computed(()=>{
+    const data=this.trend();
+    return data?.regions.find(r=>r.code===data.code)?.name.replace(/[^\p{L}\p{N}]/gu,'')??'';
+  });
+  searchTag(raw:string) {
+    const access=this.instagramAccess();
+    if(!access)return;
+    const tag=raw.trim().replace(/^#/,'');
+    if(!/^[\p{L}\p{N}_]{1,45}$/u.test(tag)) {this.trendError.set('Enter a single hashtag.');return;}
+    const seq=++this.trendRequest;
+    this.tag.set(tag);
+    this.tagPosts.set([]);
+    this.trendLoading.set(true);
+    this.trendError.set('');
+    this.http.get<ReturnType<typeof this.tagPosts>>('/api/accounts/'+access.id+'/hashtag?tag='+encodeURIComponent(tag)).subscribe({
+      next:rows=>{if(seq===this.trendRequest){this.tagPosts.set(rows);this.trendLoading.set(false);}},
+      error:()=>{if(seq===this.trendRequest){this.trendError.set('Instagram top posts unavailable. Meta public content access is required.');this.trendLoading.set(false);}}
+    });
+  }
+  homeHighlight=computed(()=>{
+    const posts=this.filteredContent();
+    const groups=this.accounts().map(account=>{
+      const measured=posts.filter(p=>p.accountId===account.id && p.views!=null);
+      const total=measured.reduce((sum,p)=>sum+p.views!,0);
+      const best=measured.reduce((max,p)=>Math.max(max,p.views!),0);
+      return {account,total,best,count:measured.length,share:total?100*best/total:0};
+    });
+    return groups.filter(g=>g.count>=2 && g.total>0 && g.best>g.total/g.count)
+      .sort((a,b)=>b.total-a.total)[0]??null;
+  });
+  opportunity=computed(()=>{
+    for(const account of this.accounts()){
+      if(this.selectedAccount() && this.selected()!==account.id)continue;
+      const brief=this.selectedAccount()?this.aiAnalysis():this.daily()[account.id];
+      const idea=brief?.recommendations?.find(r=>!/watchlist|competitor/i.test(r.title+' '+r.evidence+' '+r.action));
+      if(idea)return {account,idea};
+    }
+    return null;
+  });
+  progress = signal(0);
+  readonly stages=['Evidence','Performance','Feedback','Context','Suggestions','Validation'];
+  search=signal('');
+  format=signal('');
+  platformFilter=signal('');
+  sortBy=signal<'date'|'views'|'comments'>('date');
+  formats=computed(()=>[...new Set(this.filteredContent().map(p=>p.format))]);
+  compared=signal<ContentItem[]>([]);
+  picked(p:ContentItem){return this.compared().some(x=>x.id===p.id)}
+  compare(p:ContentItem){
+    this.compared.update(items=>items.some(x=>x.id===p.id)?items.filter(x=>x.id!==p.id):[...items,p].slice(-2));
+  }
+  original(p:ContentItem){
+    if(this.isDemo() || !p.externalId)return null;
+    return p.platform.toLowerCase()==='youtube' ? 'https://www.youtube.com/watch?v='+encodeURIComponent(p.externalId)
+      : '/api/accounts/'+p.accountId+'/original/'+p.id;
+  }
   standout = computed(() => {
     const rows = this.archive();
     const metric = rows.some(x => x.views != null) ? 'views' : 'likes';
@@ -446,6 +676,20 @@ export class AppComponent {
   loadDashboard() {
     const revision = ++this.revision;
     this.chosenMetric.set(null);
+    this.expandedLibrary.set([]);
+    this.compared.set([]);
+    this.format.set('');
+    this.platformFilter.set('');
+    this.search.set('');
+    this.sortBy.set('date');
+    this.trendRequest++;
+    this.trend.set(null);
+    this.tagPosts.set([]);
+    this.trendError.set('');
+    this.trendLoading.set(false);
+    this.finding.set(false);
+    this.peerMetric.set('subscribers');
+
     this.archive.set([]);
     this.content.set([]);
     this.history.set([]);
@@ -468,6 +712,18 @@ export class AppComponent {
     this.detailError.set('');
     this.selectedMood.set(null);
     this.daily.set({});
+    if(this.nav()==='Trending'){
+      this.http.get<SocialAccount[]>('/api/accounts').subscribe({
+        next:accounts=>{
+          if(revision!==this.revision)return;
+          this.accounts.set(accounts);
+          this.loading.set(false);
+          this.switchTrend(this.trendPlatform());
+        },
+        error:()=>{if(revision===this.revision){this.loading.set(false);this.error.set('Could not load connected platforms.');}}
+      });
+      return;
+    }
     if (this.selectedAccount()?.mode === 'Live') {
       this.http.get<Evidence>('/api/accounts/' + accountId + '/evidence').subscribe({
         next: data => { if (revision===this.revision) this.facts.set(data); },
@@ -476,16 +732,16 @@ export class AppComponent {
       this.http.get<AiAnalysis | null>('/api/accounts/' + accountId + '/briefing').subscribe(result => {
         if (revision === this.revision && !this.aiAnalysis()) this.aiAnalysis.set(result);
       });
-      if (this.selectedPlatform() === 'youtube') {
-        this.http.get<ReturnType<typeof this.competitors>>('/api/accounts/' + accountId + '/competitors')
-          .subscribe(rows => {
-            if (revision !== this.revision) return;
-            this.competitors.set([...rows].sort((a,b)=>(b.subscribers??-1)-(a.subscribers??-1)));
-            if (!rows.length && ['Overview','Reports','Competitors'].includes(this.nav())) {
-              this.http.get<ReturnType<typeof this.discovered>>('/api/accounts/' + accountId + '/competitors/suggestion')
-                .pipe(catchError(() => of(null)))
-                .subscribe(pick => { if (revision === this.revision) this.discovered.set(pick); });
-            }
+      if (this.nav()==='Competitors') {
+        const base='/api/accounts/'+accountId+'/competitors';
+        this.finding.set(true);
+        this.http.get<PublicChannel[]>(base).subscribe({
+          next:rows=>{if(revision===this.revision)this.competitors.set(rows);},
+          error:()=>{if(revision===this.revision)this.watchMessage.set('Tracked channels unavailable.');}
+        });
+        this.http.get<ReturnType<typeof this.discovered>>(base+'/suggestions')
+          .pipe(catchError(()=>of(null))).subscribe(data=>{
+            if(revision===this.revision){this.discovered.set(data);this.finding.set(false);}
           });
       }
     }
@@ -510,6 +766,7 @@ export class AppComponent {
         this.overview.set(result.dashboard);
         this.accounts.set(result.directory);
         if (accountId==='all' && this.nav()==='Overview') {
+          this.updateVisits(result.directory);
           for (const entry of result.directory.filter(x=>x.mode==='Live')) {
             this.http.get<AiAnalysis|null>('/api/accounts/'+entry.id+'/briefing').pipe(catchError(()=>of(null)))
               .subscribe(data=>{if(data && revision===this.revision) this.daily.update(prev=>({...prev,[entry.id]:data}));});
@@ -613,6 +870,8 @@ export class AppComponent {
     window.location.assign(`${this.apiBase}/api/providers/youtube/authorize`);
   }
 
+  instagramReady=computed(()=>!this.providerStatusLoading() && !this.providerStatusError() &&
+    !!this.providerStatus().instagramConfigured && !this.providerStatus().instagramHostMismatch);
   private loadProviderStatus() {
     this.providerStatusLoading.set(true);
     this.providerStatusError.set('');
@@ -622,7 +881,7 @@ export class AppComponent {
         this.providerStatusLoading.set(false);
       },
       error: () => {
-        this.providerStatusError.set('YouTube connection status could not be checked. Retry after the API is available.');
+        this.providerStatusError.set('Connection status could not be checked. Retry after the API is available.');
         this.providerStatusLoading.set(false);
       }
     });
@@ -705,6 +964,9 @@ export class AppComponent {
     this.archive.set([]);
     this.selectedContent.set(null);
     this.aiAnalysis.set(null);
+    this.visitMessage.set('');
+    this.visitRows.set({});
+    this.baseline.clear();
     this.reachInputs.set({});
     this.authenticatedUser.set(null);
     this.facts.set(null);
@@ -730,7 +992,7 @@ export class AppComponent {
   }
 
   selectAccount(id: string, target = "Overview") {
-    if (this.selected() !== id) this.dateRange.set(0);
+    if (this.selected() !== id && target !== 'Content Library') this.dateRange.set(0);
     this.selected.set(id);
     this.nav.set(target);
     this.loadDashboard();
@@ -738,7 +1000,10 @@ export class AppComponent {
 
   setNav(value: string) {
     const platformPage = value === 'Instagram' || value === 'YouTube';
-    if (platformPage || (['Competitors','Reports','Audience Intelligence'].includes(value) && !this.selectedAccount())) {
+    if(value==='Trending'){
+      if(this.nav()!=='Trending')this.trendPlatform.set(this.selectedPlatform()==='instagram'?'instagram':'youtube');
+      this.selected.set('all');
+    } else if (platformPage || (['Competitors','Reports','Audience Intelligence'].includes(value) && !this.selectedAccount())) {
       const platform = platformPage ? value.toLowerCase() : this.selectedPlatform();
       const account = this.accounts().find(a => !platform || a.platform.toLowerCase() === platform);
       if (account) {
@@ -746,7 +1011,7 @@ export class AppComponent {
         this.selected.set(account.id);
         if (platformPage) value = 'Overview';
       } else if (platformPage) this.selected.set('all');
-    } else if (value === 'Overview') {
+    } else if (value === 'Overview' || value === 'Content Library') {
       this.selected.set('all');
       this.dateRange.set(0);
     }
@@ -831,16 +1096,24 @@ export class AppComponent {
     }
     const revision = this.revision;
     const accountId = this.selected();
+    this.progress.set(0);
     this.aiLoading.set(true);
     this.aiError.set('');
     this.http.get<{ requestToken: string }>('/api/auth/csrf', { withCredentials: true }).subscribe({
-      next: csrf => this.http.post<AiAnalysis>(`/api/accounts/${encodeURIComponent(accountId)}/intelligence`, {}, {
-        headers: new HttpHeaders({ 'X-CSRF-TOKEN': csrf.requestToken }),
-        withCredentials: true
-      }).subscribe({
+      next: csrf => {
+        if(revision!==this.revision)return;
+        const requestId=crypto.randomUUID();
+        const poll=timer(350,650).pipe(exhaustMap(()=>this.http.get<number>('/api/analysis-progress/'+requestId)
+          .pipe(catchError(()=>of(0))))).subscribe(step=>{
+            if(revision===this.revision)this.progress.set(Math.max(step,this.progress()));
+          });
+        this.http.post<AiAnalysis>('/api/accounts/'+encodeURIComponent(accountId)+'/intelligence?requestId='+requestId,{},{
+          headers:new HttpHeaders({'X-CSRF-TOKEN':csrf.requestToken}),withCredentials:true
+        }).pipe(finalize(()=>poll.unsubscribe())).subscribe({
         next: result => {
           if (revision !== this.revision) return;
           this.aiAnalysis.set(result);
+          if (this.selectedAccount()?.mode==='Live') this.refreshTrials();
           this.aiLoading.set(false);
         },
         error: (error: HttpErrorResponse) => {
@@ -849,8 +1122,9 @@ export class AppComponent {
           if (error.status === 429) { this.aiError.set('Please allow 10 minutes between analyses for this account.'); return; }
           this.aiError.set('AI analysis could not be completed. Confirm Gemini or deterministic AI provider configuration.');
         }
-      }),
+      }); },
       error: () => {
+        if(revision!==this.revision)return;
         this.aiLoading.set(false);
         this.aiError.set('Could not establish a secure AI request.');
       }

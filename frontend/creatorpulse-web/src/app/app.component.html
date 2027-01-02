@@ -47,7 +47,22 @@
   </div>
 </section>
 
-<div class="shell" *ngIf="authenticatedUser() as currentUser" [class.light]="theme()==='light'" [class.collapsed]="collapsed()">
+<ng-template #sparkline let-line>
+  <svg *ngIf="line" class="audience-line" viewBox="0 0 100 28" role="img" [attr.aria-label]="line.label">
+    <title>{{line.label}}</title>
+    <polyline [attr.points]="line.points" pathLength="1" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+</ng-template>
+<ng-template #emptyArt>
+  <svg class="empty-art" viewBox="0 0 104 72" aria-hidden="true">
+    <rect x="12" y="15" width="60" height="42" rx="10" fill="#f6d5ca" stroke="#20211d" stroke-width="2" transform="rotate(-12 42 36)"/>
+    <rect x="28" y="11" width="62" height="47" rx="10" fill="#dce9c7" stroke="#20211d" stroke-width="2" transform="rotate(8 59 34)"/>
+    <rect x="20" y="20" width="62" height="44" rx="10" fill="#20211d"/>
+    <path d="M27 44H37L43 34L50 53L58 29L64 44H75" fill="none" stroke="#d5fa52" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M84 2Q85 13 96 14Q85 15 84 26Q83 15 72 14Q83 13 84 2" fill="#d5fa52" stroke="#20211d" stroke-width="1.5"/>
+  </svg>
+</ng-template>
+<div class="shell" [attr.data-platform]="selectedPlatform()" *ngIf="authenticatedUser() as currentUser" [class.light]="theme()==='light'" [class.collapsed]="collapsed()">
   <aside class="sidebar" [class.mobile-open]="mobileNavOpen()">
     <div class="brand">
       <div class="wordmark" role="img" aria-label="Creator Pulse"></div>
@@ -64,8 +79,9 @@
     <nav>
       <small class="nav-label">WORKSPACE</small>
       <button title="Home" aria-label="Home" [class.active]="nav()==='Overview'" (click)="setNav('Overview')"><span>⌂</span><b>Home</b></button>
-      <button title="Content Library" aria-label="Content Library" [class.active]="nav()==='Content Intelligence'" (click)="setNav('Content Intelligence')"><span>▧</span><b>Content Library</b></button>
+      <button title="Content Library" aria-label="Content Library" [class.active]="nav()==='Content Library'" (click)="setNav('Content Library')"><span>▧</span><b>Content Library</b></button>
       <button title="Audience Intelligence" aria-label="Audience Intelligence" [class.active]="nav()==='Audience Intelligence'" (click)="setNav('Audience Intelligence')"><span>◉</span><b>Audience Intelligence</b></button>
+      <button title="Trending" aria-label="Trending" [class.active]="nav()==='Trending'" (click)="setNav('Trending')"><span>↗</span><b>Trending</b></button>
       <button title="Competitors" aria-label="Competitors" [class.active]="nav()==='Competitors'" (click)="setNav('Competitors')"><span>▦</span><b>Competitors</b></button>
       <button title="Reports &amp; AI" aria-label="Reports &amp; AI" [class.active]="nav()==='Reports'" (click)="setNav('Reports')"><span>▤</span><b>Reports &amp; AI</b></button>
       <small class="nav-label">SOCIAL ACCOUNTS</small>
@@ -85,7 +101,7 @@
   <main>
     <header>
       <button class="mobile-menu" (click)="mobileNavOpen.set(!mobileNavOpen())" aria-label="Toggle navigation">☰</button>
-      <div><p class="eyebrow">{{selectedAccount()?.name || (nav()==='Overview' ? 'CREATOR ANALYTICS' : nav() | uppercase)}}</p><h1>{{nav()==='Overview' ? greeting() : nav()}} <span *ngIf="selectedAccount()">· {{selectedAccount()?.handle}}</span></h1></div>
+      <div><p class="eyebrow">{{selectedAccount()?.name || (nav()==='Overview' ? 'CREATOR ANALYTICS' : nav() | uppercase)}}</p><h1>{{nav()==='Overview' ? greeting() : nav()}} <span *ngIf="selectedAccount()">· {{selectedAccount()?.handle}}</span></h1><small class="welcome-change" *ngIf="nav()==='Overview' && !selectedAccount() && visitMessage()">{{visitMessage()}}</small></div>
       <div class="header-actions"><span class="demo" *ngIf="isDemo()">● DEMO DATA</span><button class="icon-btn" (click)="toggleTheme()" title="Toggle theme" aria-label="Toggle theme">◐</button><button class="sync" [disabled]="syncing()" (click)="syncAll()">{{syncing()?'Working…':'↻ Sync all'}}</button></div>
     </header>
 
@@ -93,12 +109,12 @@
       <h3>Choose one YouTube channel</h3><p>Choose within five minutes.</p>
       <button *ngFor="let option of choices()" class="brief-action" (click)="chooseChannel(option.choice)">{{option.name}} / {{option.handle}}</button>
     </section>
-    <section class="controls">
-      <select class="account-picker" aria-label="Choose account" (change)="selectAccount($any($event.target).value, ['Reports','Competitors','Audience Intelligence'].includes(nav()) ? nav() : 'Overview')">
+    <section class="controls" *ngIf="nav()!=='Trending'">
+      <select class="account-picker" aria-label="Choose account" (change)="selectAccount($any($event.target).value, ['Reports','Competitors','Audience Intelligence','Content Library'].includes(nav()) ? nav() : 'Overview')">
         <option value="all" [selected]="selected()==='all'" *ngIf="!['Reports','Competitors','Audience Intelligence'].includes(nav())">All accounts</option>
         <option *ngFor="let a of accounts()" [value]="a.id" [selected]="a.id===selected()">{{a.name}} / {{a.platform}}</option>
       </select>
-      <label class="range">Date range
+      <label class="range" *ngIf="nav()!=='Competitors'">Date range
         <select [value]="dateRange()" (change)="setDateRange(+$any($event.target).value)">
           <option value="0">All synced history</option>
           <option value="7">Last 7 days</option>
@@ -118,9 +134,9 @@
     </div>
     <div class="notice" *ngIf="notice()">{{notice()}}</div>
 
-    <section class="panel state" *ngIf="loading()">Loading {{nav() | lowercase}} data…</section>
+    <section class="panel state skeleton" *ngIf="loading()">Loading {{nav() | lowercase}} data…</section>
     <section class="panel state error" *ngIf="!loading() && error()">{{error()}} <button (click)="loadDashboard()">Retry</button></section>
-    <section class="panel state" *ngIf="!loading() && !error() && accounts().length && filteredContent().length===0 && !['Settings','Reports','Competitors'].includes(nav())">No content is available for this view or date range.</section>
+    <section class="panel state" *ngIf="!loading() && !error() && accounts().length && filteredContent().length===0 && !['Settings','Reports','Competitors','Content Library','Trending'].includes(nav())"><ng-container *ngTemplateOutlet="emptyArt"></ng-container>No content is available for this view or date range.</section>
 
     <ng-container *ngIf="!loading() && !error()">
       <section class="panel content-panel" *ngIf="nav()==='YouTube'">
@@ -134,10 +150,21 @@
         <p class="state error" *ngIf="providerStatusError()">{{providerStatusError()}}</p>
       </section>
 
-      <section class="edition" *ngIf="nav()==='Overview' && !selectedAccount()">
-        <div><small>READ / ANALYZE / SUGGEST</small><h2>Daily Creator Brief</h2>
-        <p>{{accounts().length ? 'Open an account for its latest highlights and recommendations.' : 'Start with one channel. You control what to connect.'}}</p></div>
-        <button (click)="setNav('Connected Accounts')">Manage accounts &#8599;</button>
+      <section class="edition compact-brief" *ngIf="nav()==='Overview' && !selectedAccount()">
+        <ng-container *ngIf="homeHighlight() as hit; else intro">
+          <div><small>Daily Creator Brief · {{hit.account.name}}</small>
+            <h2>One post drew {{hit.share | number:'1.0-1'}}% of measured views</h2>
+            <p>{{hit.best | number}} of {{hit.total | number}} views across {{hit.count}} measured posts</p>
+          </div>
+          <button (click)="selectAccount(hit.account.id,'Reports')">See analysis ↗</button>
+        </ng-container>
+        <ng-template #intro>
+          <div><small>Daily Creator Brief</small>
+            <h2>{{accounts().length?'Explore your account insights':'Connect your first account'}}</h2>
+            <p>{{accounts().length?'Choose a profile to see its latest performance and recommendations.':'CreatorPulse reads your data without posting or editing.'}}</p>
+          </div>
+          <button (click)="setNav('Connected Accounts')">Manage accounts ↗</button>
+        </ng-template>
       </section>
       <section class="directory" *ngIf="nav()==='Instagram' || nav()==='YouTube' || (!selectedAccount() && ['Overview','Competitors','Reports','Audience Intelligence'].includes(nav()))">
         <div class="panel journal" *ngIf="!accounts().length">
@@ -145,24 +172,29 @@
           <button class="brief-action" (click)="setNav('Connected Accounts')">Connect accounts</button>
         </div>
         <ng-container *ngFor="let a of accounts()">
-          <button *ngIf="!['Instagram','YouTube'].includes(nav()) || platformLabel(a.platform)===nav()" class="panel identity-card" [class.video]="platformLabel(a.platform)==='YouTube'"
+          <button *ngIf="!['Instagram','YouTube'].includes(nav()) || platformLabel(a.platform)===nav()" class="panel identity-card" [attr.data-network]="nav()==='Overview'?a.platform.toLowerCase():null" [class.video]="platformLabel(a.platform)==='YouTube'"
               (click)="selectAccount(a.id,['Competitors','Reports','Audience Intelligence'].includes(nav()) ? nav() : 'Overview')">
             <img *ngIf="a.profileImage" [src]="avatar(a)" alt="">
-            <span><small><img class="provider-logo" [src]="a.platform.toLowerCase()==='youtube' ? '/assets/youtube-brand.png' : '/assets/instagram-brand.png'" alt=""> {{platformLabel(a.platform)}} / {{a.mode}}</small><strong>{{a.name}}</strong><small>{{a.handle}}</small>
-            {{compact(a.followers)}} {{platformLabel(a.platform)==='YouTube'?'subscribers':'followers'}}
-            <small *ngIf="nav()==='Overview'">Open analysis and competitors &#8594;</small>
-            <small>{{a.status}} / {{(a.lastSyncedAtUtc | date:'medium') || (a.mode==='Demo'?'Demo data':'Awaiting sync')}}</small>
-            <small *ngIf="daily()[a.id] as brief">{{brief.recommendations[0]?.title}}</small></span>
+            <span class="network-copy">
+              <small class="network-label"><img class="provider-logo" [src]="a.platform.toLowerCase()==='youtube' ? '/assets/youtube-brand.png' : '/assets/instagram-brand.png'" alt=""> {{platformLabel(a.platform)}} · {{a.mode}}</small>
+              <strong>{{a.name}}</strong>
+              <small *ngIf="a.handle && a.handle!==a.name">{{a.handle}}</small>
+              <small>{{a.status}} · {{(a.lastSyncedAtUtc | date:'short') || (a.mode==='Demo'?'Demo data':'Awaiting sync')}}</small>
+            </span>
+            <span class="profile-total"><b>{{compact(a.followers)}}</b>
+              <small>{{platformLabel(a.platform)==='YouTube'?'Subscribers':'Followers'}}</small>
+              <small *ngIf="nav()==='Overview'" class="profile-link">Analysis ↗</small>
+            </span>
           </button>
         </ng-container>
       </section>
       <section class="metrics" *ngIf="nav()==='Overview' || nav()==='Instagram' || nav()==='YouTube'">
-        <article *ngIf="selectedAccount()"><div class="metric-icon pink">◎</div><div><p>{{selectedPlatform()==='youtube'?'YouTube subscribers':'Instagram followers'}}</p><h2>{{compact(selectedPlatform()==='youtube' ? $safeNavigationMigration(overview()?.subscribers) : $safeNavigationMigration(overview()?.followers))}}</h2><small>Account metric</small></div></article>
-        <article *ngIf="!selectedAccount() && selectedPlatform()!=='youtube'"><div class="metric-icon pink">◎</div><div><p>Instagram followers</p><h2>{{compact($safeNavigationMigration(overview()?.totalInstagramFollowers))}}</h2><small>Connected accounts</small></div></article>
-        <article *ngIf="!selectedAccount() && selectedPlatform()!=='instagram'"><div class="metric-icon red">▶</div><div><p>YouTube subscribers</p><h2>{{compact($safeNavigationMigration(overview()?.totalYouTubeSubscribers))}}</h2><small>Connected accounts</small></div></article>
-        <article *ngIf="selectedPlatform()==='youtube' && selectedAccount()"><div><p>Video views</p><h2>{{videoViews().total == null ? 'Unavailable' : (videoViews().total | number)}}</h2><small>Latest totals across {{videoViews().count}} videos with view data</small></div></article>
-        <article><div class="metric-icon violet">◉</div><div><p>Published content reach</p><h2>{{compact($safeNavigationMigration(overview()?.monthlyReach))}}</h2><small>Available data in selected range</small></div></article>
-        <article><div class="metric-icon amber">↗</div><div><p>Average engagement</p><h2>{{percentage($safeNavigationMigration(overview()?.averageEngagement))}}</h2><small>Measured content in range</small></div></article>
+        <article *ngIf="selectedAccount()"><div class="metric-icon pink">◎</div><div><p>{{selectedPlatform()==='youtube'?'YouTube subscribers':'Instagram followers'}}</p><h2 [metricCounter]="compact(selectedPlatform()==='youtube' ? $safeNavigationMigration(overview()?.subscribers) : $safeNavigationMigration(overview()?.followers))"></h2><small>Account metric</small></div><ng-container *ngTemplateOutlet="sparkline;context:{$implicit:audienceLines().account}"></ng-container></article>
+        <article *ngIf="!selectedAccount() && selectedPlatform()!=='youtube'" data-network="instagram"><div class="metric-icon"><img src="/assets/instagram-brand.png" alt=""></div><div><p>Instagram followers</p><h2 [metricCounter]="compact($safeNavigationMigration(overview()?.totalInstagramFollowers))"></h2><small>Connected accounts</small></div><ng-container *ngTemplateOutlet="sparkline;context:{$implicit:audienceLines().instagram}"></ng-container></article>
+        <article *ngIf="!selectedAccount() && selectedPlatform()!=='instagram'" data-network="youtube"><div class="metric-icon"><img src="/assets/youtube-brand.png" alt=""></div><div><p>YouTube subscribers</p><h2 [metricCounter]="compact($safeNavigationMigration(overview()?.totalYouTubeSubscribers))"></h2><small>Connected accounts</small></div><ng-container *ngTemplateOutlet="sparkline;context:{$implicit:audienceLines().youtube}"></ng-container></article>
+        <article *ngIf="selectedPlatform()==='youtube' && selectedAccount()"><div><p>Video views</p><h2 [metricCounter]="videoViews().total == null ? 'Unavailable' : (videoViews().total | number)"></h2><small>Latest totals across {{videoViews().count}} videos with view data</small></div></article>
+        <article *ngIf="reachCard() as reach" class="reach-result"><div class="metric-icon violet">◉</div><div><p>{{reach.label}}</p><h2 [metricCounter]="reach.value | number"></h2><small>{{reach.source}}</small></div></article>
+        <article><div class="metric-icon amber">↗</div><div><p>Average engagement</p><h2 [metricCounter]="percentage($safeNavigationMigration(overview()?.averageEngagement))"></h2><small>Measured content in range</small></div></article>
       </section>
 
       <section class="home-graphics" *ngIf="nav()==='Overview' && !selectedAccount() && accounts().length">
@@ -182,7 +214,7 @@
         <article class="panel journal">
           <small class="kicker">ACROSS ACCOUNTS</small>
           <h3>{{chart().metric | titlecase}} by account</h3>
-          <div class="account-strip" *ngFor="let row of homeAccounts()">
+          <div class="account-strip" [attr.data-network]="row.account.platform.toLowerCase()" *ngFor="let row of homeAccounts()">
             <div><b>{{row.account.name}}</b><strong>{{row.total == null ? 'Unavailable' : (row.total | number)}}</strong></div>
             <span class="bar-track"><span [style.width.%]="row.percent"></span></span>
             <small>{{row.account.platform}} &middot; {{row.measured}} of {{row.count}} posts measured</small>
@@ -272,7 +304,7 @@
           <div class="panel-head"><div><p>BY PUBLICATION DATE</p><h3>{{chart().metric | titlecase}} by post date</h3></div>
             <span class="legend">{{chart().points.length}} measured dates</span></div>
           <div class="metric-switch">
-            <button *ngFor="let stat of metricStats()" (click)="chosenMetric.set(stat.metric)"
+            <button *ngFor="let stat of displayedStats()" (click)="chosenMetric.set(stat.metric)"
               [attr.aria-pressed]="stat.metric===chart().metric">{{stat.metric | titlecase}}</button>
           </div>
           <div class="date-bars" role="region" tabindex="0" [attr.aria-label]="chart().metric + ' by publication date'">
@@ -284,14 +316,18 @@
             </div>
             <div *ngIf="!chart().points.length" class="empty-bars">{{chart().metric | titlecase}} unavailable</div>
           </div>
-          <p class="reach-note">{{reachExplanation()}}</p>
+          <p class="reach-note" *ngIf="chart().metric==='reach' && chart().points.length">{{reachExplanation()}}</p>
           <small *ngIf="chart().metric!=='reach' && chart().points.length">Showing measured {{chart().metric}} by publication date.</small>
         </article>
-        <article class="panel briefing">
-          <div class="brief-head"><div class="spark">✦</div><div><p>{{isDemo()?'DEMO ANALYSIS':'ACCOUNT EVIDENCE'}}</p><h3>Evidence summary</h3></div></div>
-          <p class="brief-copy">{{report()?.summary || 'No evidence-backed summary is available for this selection.'}}</p>
-          <div class="signal" *ngFor="let recommendation of report()?.recommendations"><span>↗</span><div><b>{{recommendation.title}}</b><p>{{recommendation.evidence}}</p></div></div>
-          <small>Generated from the selected API content only. Calculated locally.</small>
+        <article class="panel briefing home-ai">
+          <div class="brief-head"><div class="spark" aria-hidden="true"><svg class="beat" viewBox="0 0 48 32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path pathLength="1" d="M2 17H11L16 9L22 28L29 4L33 17H46"/></svg></div><div><p>{{isDemo()?'DEMO DATA':'LATEST BRIEF'}}</p><h3>Opportunity radar</h3></div></div>
+          <p class="change-line" *ngIf="facts()?.review?.previous as d">Since last sync · {{d.newPosts}} new posts <span *ngIf="d.views!=null"> · {{d.views>0?'+':''}}{{d.views | number}} views on {{d.matched}} matched posts</span></p>
+          <ng-container *ngIf="opportunity() as o;else basic">
+            <small>{{o.account.name}}</small><h3>{{o.idea.title}}</h3><p>{{o.idea.action}}</p>
+            <details><summary>Why this idea?</summary>{{o.idea.evidence}}</details>
+            <button class="brief-action" (click)="selectAccount(o.account.id,'Reports')">Explore analysis</button>
+          </ng-container>
+          <ng-template #basic>{{report()?.summary || 'Run an account analysis to find an opportunity.'}}</ng-template>
         </article>
       </section>
 
@@ -301,65 +337,132 @@
             <span>{{dateRange() ? 'Last '+dateRange()+' days' : 'All synced history'}}</span></div>
           <p>{{filteredContent().length}} published items across {{accounts().length}} accounts. Totals use the latest counts for posts published in this range.</p>
           <div class="evidence-grid">
-            <span *ngFor="let stat of metricStats()">{{stat.metric | titlecase}}
+            <span *ngFor="let stat of displayedStats()">{{stat.metric | titlecase}}
               <b>{{stat.total == null ? 'Unavailable' : (stat.total | number)}}</b>
               <small>{{stat.count}} measured posts</small>
             </span>
           </div>
           <p>{{accountInsights().comparison}}</p>
-          <article class="report-recommendation" *ngFor="let r of report()?.recommendations">
-            <h4>{{r.title}}</h4><p>{{r.action}}</p><small>Evidence: {{r.evidence}}</small>
-          </article>
-        </section>
-        <section class="panel content-panel report-view home-ai">
-          <div class="panel-head"><div><p>LATEST ACCOUNT BRIEFINGS</p><h3>AI analysis</h3></div></div>
-          <article class="report-recommendation" *ngFor="let a of accounts()">
-            <h4>{{a.name}} &middot; {{a.platform}}</h4>
-            <small>{{(a.lastSyncedAtUtc | date:'medium') || (a.mode==='Demo'?'Demo data':'Awaiting sync')}}</small>
-            <ng-container *ngIf="daily()[a.id] as brief; else pendingBrief">
-              <p>{{brief.summary}}</p>
-              <div *ngFor="let idea of brief.recommendations.slice(0,2)">
-                <p><b>{{idea.title}}</b> {{idea.action}}</p><small>Evidence: {{idea.evidence}}</small>
-              </div>
-            </ng-container>
-            <ng-template #pendingBrief><p>No saved briefing available. Open the account to run an analysis.</p></ng-template>
-            <button class="brief-action" (click)="selectAccount(a.id,'Reports')">Open report and AI analysis</button>
-          </article>
-        </section>
+          </section>
       </ng-container>
       <ng-container *ngIf="nav()==='Reports' && selectedAccount() as account">
-        <section class="panel content-panel report-view">
-          <div class="panel-head"><div><p>{{isDemo()?'DEMO DATA':'DAILY UPDATE'}}</p><h3>Daily report</h3></div>
-            <span>{{account.lastSyncedAtUtc ? (account.lastSyncedAtUtc | date:'medium') : 'Awaiting sync'}}</span></div>
-          <p *ngIf="!isDemo()">Refreshes after daily sync while local services are running.</p>
-          <p>{{report()?.summary}}</p>
-          <article class="report-recommendation" *ngFor="let r of report()?.recommendations">
-            <h4>{{r.title}}</h4>
-            <p>{{r.action}}</p>
-            <small>Evidence: {{r.evidence}}</small>
-          </article>
-        </section>
-        <section class="panel content-panel report-view">
-          <div class="panel-head"><div><p>{{aiAnalysis()?.analysisTimestampUtc?'ON DEMAND':'LATEST ACCOUNT BRIEFING'}}</p><h3>AI analysis</h3></div>
-            <button class="brief-action" (click)="runAiAnalysis()" [disabled]="aiLoading()">{{aiLoading()?'Analyzing...':'Run AI analysis'}}</button></div>
-          <p *ngIf="!aiAnalysis()">Run an analysis for this account, even if you have no posts yet.</p>
-        <div class="state" *ngIf="aiError()">{{aiError()}}</div>
-        <ng-container *ngIf="aiAnalysis() as ai">
-          <p><b>{{ai.provider}}</b> · {{(ai.analysisTimestampUtc || account.lastSyncedAtUtc) | date:'medium'}}</p>
-          <p>{{ai.summary}}</p>
-          <small *ngIf="ai.dataSampleSize != null">Posts analyzed: {{ai.dataSampleSize ?? 'unavailable'}}</small>
-          <article class="report-recommendation" *ngFor="let r of ai.recommendations">
-            <h4>{{r.title}}</h4>
-            <p>{{r.action}}</p>
-            <small>Evidence: {{r.evidence}}</small>
-          </article>
-          <div class="state" *ngFor="let limitation of ai.limitations">{{limitation}}</div>
-        </ng-container>
+        <section class="panel report-view idea-studio">
+          <div class="panel-head">
+            <div><p>{{isDemo()?'DEMO DATA':account.name}}<ng-container *ngIf="(aiAnalysis()?.analysisTimestampUtc || account.lastSyncedAtUtc) as stamp"> &middot; {{stamp | date:'mediumDate'}}</ng-container></p>
+              <h3>AI analysis</h3></div>
+            <button class="brief-action" (click)="runAiAnalysis()" [disabled]="aiLoading()">{{aiLoading()?'Analyzing...':'Run AI analysis'}}</button>
+          </div>
+          <div class="state" role="alert" *ngIf="aiError()">{{aiError()}}</div>
+          <details class="weekly" *ngIf="facts()?.review as r">
+            <summary>Weekly review · {{r.since | date}} – {{r.until | date}}</summary>
+            <p>{{r.uploads}} posts · {{r.questions ?? 'Unavailable'}} sampled questions</p>
+            <p *ngIf="r.best">Most viewed new post · {{r.best.title}} ({{r.best.views | number}} views)</p>
+            <p *ngFor="let d of [r.previous,r.week];index as i">{{i?'Past week':'Since last sync'}} · {{d?.newPosts ?? 'Unavailable'}} new posts ·
+              {{d?.views == null?'View change unavailable':(d?.views | number)+' net views across '+d?.matched+' matched posts'}}</p>
+            <p *ngIf="r.previous?.questions as q">{{q}} distinct sampled questions since the last sync</p>
+            <p *ngFor="let t of recentTrials()"><b>{{t.title}}</b> · {{t.status}}</p>
+            <ng-container *ngIf="opportunity() as o">
+              <h4>Next experiment · latest account analysis</h4><p>{{o.idea.action}}</p>
+              <small>{{o.idea.evidence}}</small><p *ngIf="o.idea.caution">{{o.idea.caution}}</p>
+            </ng-container>
+          </details>
+          <div class="steps" *ngIf="aiLoading()" role="status" aria-label="Analysis progress"><span *ngFor="let step of stages;index as i" [class.done]="progress()>i" [class.current]="progress()===i" [attr.aria-current]="progress()===i?'step':null">{{step}}</span></div>
+          <div class="idea-stage"  [class.thinking]="aiLoading()" [attr.aria-busy]="aiLoading()">
+            <div class="view-orbit" *ngIf="reportShare() as s; else quiet">
+              <span>Top post · all synced history</span>
+              <div class="share-wheel">
+                <svg viewBox="0 0 200 200" aria-hidden="true">
+                  <circle cx="100" cy="100" r="93" stroke-dasharray="1 5"/>
+                  <circle cx="100" cy="100" r="79" stroke-width="14"/>
+                  <circle cx="100" cy="100" r="79" stroke-width="14" pathLength="100" [attr.stroke-dasharray]="s.share+' 100'"/>
+                </svg>
+                <div><strong>{{s.share | number:'1.0-1'}}%</strong><small>of measured views</small></div>
+              </div>
+              <b>{{s.top.views | number}} of {{s.total | number}} views</b>
+              <small>{{s.count}} measured posts</small>
+              <em [title]="s.top.title">{{postLabel(s.top.title)}}</em>
+            </div>
+            <ng-template #quiet><div class="view-orbit quiet"><span>Account history</span>
+              <strong>{{archive().length}}</strong><b>Synced posts</b><small>View share unavailable</small>
+            </div></ng-template>
+            <div class="idea-copy" aria-live="polite">
+              <ng-container *ngIf="aiLoading();else resultIdea">
+                <span>Analyzing account evidence</span>
+                <div class="analysis-flow" *ngIf="analysisInput() as input">
+                  <div class="source-stack">
+                    <div><strong>{{input.count | number}}</strong> synced posts</div>
+                    <div *ngIf="input.views!=null"><strong>{{input.views | number}}</strong> measured views</div>
+                    <div *ngIf="input.comments!=null"><strong>{{input.comments | number}}</strong> reported comments</div>
+                  </div>
+                  <svg viewBox="0 0 100 110" aria-hidden="true" preserveAspectRatio="none">
+                    <path d="M0 15C52 15 35 55 100 55M0 55H100M0 95C52 95 35 55 100 55"/>
+                  </svg>
+                  <div class="analysis-core"><div class="studio-wave" aria-hidden="true">
+                    <i *ngFor="let h of [8,20,32,14,25,10];index as i" [style.height.px]="h" [style.animation-delay.ms]="i*-90"></i>
+                  </div><b>{{stages[progress()]}}</b></div>
+                </div>
+                <p class="sample-quote" *ngIf="analysisInput().question as question">Saved audience question · “{{question}}”</p>
+              </ng-container>
+              <ng-template #resultIdea>
+              <span>Next experiment</span>
+              <ng-container *ngIf="aiAnalysis()?.recommendations?.[0] as lead; else start">
+                <h4>{{lead.title}}</h4>
+                <p>{{lead.action}}</p>
+                <div class="idea-proof"><b>Why this idea</b>{{lead.evidence}}</div>
+                <details *ngIf="lead.hook || lead.measure"><summary>Creative brief</summary><p>{{lead.hook}}</p><p>{{lead.measure}}</p></details>
+                <div class="idea-check"  *ngIf="lead.caution">{{lead.caution}}</div>
+              </ng-container>
+              <ng-template #start>
+                <h4>What should I create next?</h4>
+                <p>Run AI analysis for a suggestion grounded in your synced posts and available comments.</p>
+              </ng-template>
+              </ng-template>
+            </div>
+          </div>
+          <details class="idea-fold" *ngIf="trials().length">
+            <summary>Idea history · {{trials().length}}</summary>
+            <p>Private for 28 days. Link a later post you published independently. Nothing changes on your social account.</p>
+            <article *ngFor="let trial of trials()" class="trial">
+              <small>{{trial.created | date:'mediumDate'}} · {{trial.status}}</small>
+              <h4>{{trial.title}}</h4><p>{{trial.action}}</p>
+              <small>{{trial.evidence}}</small>
+              <ng-container *ngIf="trial.postId; else matchPost">
+                <p><b>{{trial.postTitle}}</b> · {{trial.views==null?'Views unavailable':(trial.views | number)+' views'}}
+                  <span *ngIf="trial.median!=null"> vs. {{trial.median | number}} median across {{trial.peers}} earlier posts</span></p>
+                <button (click)="linkIdea(trial.id,null)">Unlink post</button>
+              </ng-container>
+              <ng-template #matchPost>
+                <div *ngIf="trial.candidates.length; else waiting">
+                  <select #choice [attr.aria-label]="'Later post for '+trial.title">
+                    <option value="">Choose a synced post</option>
+                    <option *ngFor="let p of trial.candidates" [value]="p.id">{{p.title}}</option>
+                  </select>
+                  <button (click)="choice.value && linkIdea(trial.id,choice.value)">Link privately</button>
+                </div>
+                <ng-template #waiting><p>Waiting for a later synced post.</p></ng-template>
+              </ng-template>
+            </article>
+            <small>Compares views at 48–72 hours with 3–10 earlier posts in the same format, measured within six hours of the same age. Differences do not establish cause.</small>
+          </details>
+          <details class="idea-fold" *ngIf="aiAnalysis() as ai">
+            <summary>Other ideas &amp; analysis details</summary>
+            <p>{{ai.provider}} · {{ai.summary}}</p>
+            <article class="report-recommendation" *ngFor="let r of ai.recommendations.slice(1)">
+              <h4>{{r.title}}</h4><p>{{r.action}}</p><small>Evidence: {{r.evidence}}</small>
+            </article>
+            <p *ngFor="let limitation of ai.limitations">{{limitation}}</p>
+          </details>
+          <details class="idea-fold">
+            <summary>Daily report</summary>
+            <p>{{account.lastSyncedAtUtc ? (account.lastSyncedAtUtc | date:'medium') : 'Awaiting sync'}} · {{report()?.summary}}</p>
+            <article class="report-recommendation" *ngFor="let r of report()?.recommendations">
+              <h4>{{r.title}}</h4><p>{{r.action}}</p><small>Evidence: {{r.evidence}}</small>
+            </article>
+          </details>
         </section>
       </ng-container>
-      <section class="panel journal reach-tools" *ngIf="selectedAccount() && selectedPlatform()==='youtube' && (nav()==='Overview' || nav()==='Reports')">
-        <small class="kicker">OPTIONAL / {{selectedAccount()?.name}}</small>
-        <h3>How many people did you reach?</h3>
+      <details class="reach-tools analytics-input" *ngIf="selectedAccount() && selectedPlatform()==='youtube' && (nav()==='Overview' || nav()==='Reports')">
+        <summary>{{reachCard()?'Update':'Add'}} YouTube Studio analytics</summary>
         <p>For better audience analysis, enter <b>Unique reach</b> and the reporting dates from
           <a href="https://studio.youtube.com/" target="_blank" rel="noopener noreferrer">YouTube Studio</a> under Analytics &gt; Advanced mode.
           Leave it blank if unavailable. Views and subscribers measure different things.</p>
@@ -370,22 +473,22 @@
             <label>From<input type="date" [max]="today" [value]="reachInput().from ?? ''" (input)="editReach('from',$any($event.target).value)"></label>
             <label>Through<input type="date" [max]="today" [value]="reachInput().to ?? ''" (input)="editReach('to',$any($event.target).value)"></label>
             <label>Views in the same Studio report<input type="number" min="0" step="1" placeholder="Optional" [value]="reachInput().plays ?? ''" (input)="editReach('plays',$any($event.target).value)"></label>
-            <p *ngIf="studioReach() as reported; else noReport"><b>{{reported.count | number}} people</b> from {{reported.from}} through {{reported.to}}.
+            <p *ngIf="studioReach() as reported"><b>{{reported.count | number}} people</b> from {{reported.from}} through {{reported.to}}.
               <span *ngIf="reported.ratio != null">{{reported.ratio | number:'1.0-2'}} views per person reached.</span></p>
-            <ng-template #noReport><p>Unavailable. Enter a whole number and a valid date range ending today or earlier.</p></ng-template>
+            <ng-container *ngIf="reachInput().people && !studioReach()"><p> Enter a whole number and a valid date range ending today or earlier.</p></ng-container>
           </div>
           <div>
             <h4>CreatorPulse estimate &middot; hypothetical</h4>
             <p>Latest cumulative views across {{videoViews().count}} videos published in the selected range: <b>{{videoViews().total == null ? 'Unavailable' : (videoViews().total | number)}}</b>.</p>
             <label>Assumed average plays per person<input type="number" min="1" step="any" placeholder="Enter your assumption" [value]="reachInput().frequency ?? ''" (input)="editReach('frequency',$any($event.target).value)"></label>
-            <p *ngIf="modeledReach() as estimate; else noEstimate"><b>About {{estimate | number}} people</b> under your assumption.</p>
-            <ng-template #noEstimate><p>Estimate unavailable. Requires positive views and an average between 1 and the view total.</p></ng-template>
+            <p *ngIf="modeledReach() as estimate"><b>About {{estimate | number}} people</b> under your assumption.</p>
+            <ng-container *ngIf="reachInput().frequency && !modeledReach()"><p> Requires positive views and an average between 1 and the view total.</p></ng-container>
             <small>Calculation: cumulative views divided by assumed plays per person. Repeat plays and shared screens are unknown. Studio reporting dates can differ from the publication dates above.</small>
           </div>
         </div>
         <small>Inputs stay in this tab for this account until refresh or sign-out. They do not change synced metrics or daily reports.</small>
         <button class="brief-action" (click)="clearReach()">Clear inputs</button>
-      </section>
+      </details>
       <section class="panel journal" *ngIf="selectedAccount() && nav()==='Overview' && accountInsights() as detail">
         <small class="kicker">{{isDemo()?'DEMO DATA':'SELECTED RANGE'}} / {{dateRange() ? dateRange()+' DAYS' : 'ALL SYNCED HISTORY'}}</small>
         <h3>Account analysis</h3>
@@ -393,7 +496,7 @@
           <span *ngIf="detail.interval != null">Average gap between publishing days: {{detail.interval | number:'1.0-1'}} days.</span>
         </p>
         <div class="evidence-grid">
-          <span *ngFor="let stat of metricStats()">{{stat.metric | titlecase}} per post
+          <span *ngFor="let stat of displayedStats()">{{stat.metric | titlecase}} per post
             <b>{{stat.median == null ? 'Unavailable' : (stat.median | number:'1.0-1')}}</b>
             <small>Median across {{stat.count}} measured posts</small>
           </span>
@@ -411,19 +514,7 @@
         <p><b>Next experiment</b> {{detail.next}}</p>
         <button class="brief-action" (click)="setNav('Reports')">Open daily report and AI analysis</button>
       </section>
-      <ng-container *ngIf="nav()==='Competitors' || nav()==='Reports' || nav()==='Overview'">
-        <section class="panel journal" *ngIf="suggestion() as pick">
-          <small class="kicker">SUGGESTED COMPETITOR / {{selectedPlatform() | uppercase}}</small>
-          <h3><img *ngIf="discovered()?.channel?.image as photo" [src]="photo" width="40" height="40" alt=""> <a [href]="pick.url" target="_blank" rel="noopener noreferrer">{{pick.handle}}</a></h3>
-          <p>{{pick.reason}} <a *ngIf="pick.source" [href]="pick.source" target="_blank" rel="noopener noreferrer">Ranking source</a></p>
-          <p>{{pick.action}}</p>
-          <div *ngIf="discovered()?.channel as channel; else noLive">
-            <p>Subscribers {{compact(channel.subscribers)}} · Updated {{channel.updated | date:'medium'}}</p>
-            <p>Latest upload / {{channel.title || 'Unavailable'}} · Views {{compact(channel.views)}}</p>
-          </div>
-          <ng-template #noLive><small>Live metrics unavailable.</small></ng-template>
-        </section>
-      </ng-container>
+
       <section class="panel journal" *ngIf="(nav()==='Overview' || nav()==='Reports') && facts() as data">
         <ng-container *ngIf="data.history[0] as recent">
           <h3>Account activity</h3>
@@ -477,56 +568,144 @@
           <small *ngIf="sample.repeated">Experimental / {{sample.repeated}} repetitive text patterns. Repetition alone cannot establish automation.</small>
         </section>
       </ng-container>
-      <section class="panel content-panel" *ngIf="selectedAccount() && nav()==='Overview'">
+      <section class="panel content-panel" *ngIf="selectedAccount() && nav()==='Overview' && (standout() || aiAnalysis())">
         <button *ngIf="standout() as hit" class="spotlight" (click)="openContent(hit.item)">
           <img *ngIf="hit.item.thumbnail" [src]="artwork(hit.item)" alt="">
           <span>HISTORICAL STANDOUT<strong>{{hit.item.title}}</strong>Highest measured {{hit.metric}} in synced content / {{hit.value | number}}</span>
         </button>
-        <div *ngIf="aiAnalysis() as briefing">
-          <h3>Creator briefing / {{briefing.provider}}</h3>
-          <p *ngFor="let r of briefing.recommendations"><b>{{r.title}}</b> {{r.action}} <small>{{r.evidence}}</small></p>
+        </section>
+      <ng-container *ngIf="nav()==='Content Library'">
+        <section class="panel journal" *ngIf="!accounts().length">
+          <h3>Connect an account to see your posts</h3>
+          <button class="brief-action" (click)="setNav('Connected Accounts')">Connect accounts</button>
+        </section>
+        <section class="panel tool-row" *ngIf="accounts().length">
+          <input type="search" placeholder="Search titles" aria-label="Search titles" [value]="search()" (input)="search.set($any($event.target).value)">
+          <select aria-label="Platform" [value]="platformFilter()" (change)="platformFilter.set($any($event.target).value)"><option value="">All platforms</option><option value="youtube">YouTube</option><option value="instagram">Instagram</option></select>
+          <select aria-label="Format" (change)="format.set($any($event.target).value)"><option value="">All formats</option><option *ngFor="let f of formats()">{{f}}</option></select>
+          <select aria-label="Sort posts" (change)="sortBy.set($any($event.target).value)"><option value="date">Newest</option><option value="views">Most views</option><option value="comments">Most comments</option></select>
+        </section>
+        <section class="panel pairs" *ngIf="compared().length">
+          <article *ngFor="let p of compared()"><small>{{p.platform}} · {{p.publishedAt | date}}</small><h3>{{p.title}}</h3>
+            {{compact(p.views)}} views · {{compact(p.likes)}} likes · {{compact(p.comments)}} comments
+            <button (click)="compare(p)">Remove</button></article>
+          <p>{{compared().length===1?'Pick a second post':'Totals reflect different post ages and platform definitions.'}}</p>
+        </section>
+        <section class="panel library-group"  *ngFor="let group of library()">
+          <div class="library-heading">
+            <img [src]="group.account.platform.toLowerCase()==='youtube' ? '/assets/youtube-brand.png' : '/assets/instagram-brand.png'" alt="">
+            <div><small>{{platformLabel(group.account.platform)}} · {{group.account.mode==='Demo'?'Demo data':'Latest synced posts'}}</small>
+              <h2>{{group.account.name}}</h2></div>
+            <button *ngIf="group.count>3" [attr.aria-expanded]="group.expanded" (click)="toggleLibrary(group.account.id)">
+              {{group.expanded?'Show first 3':'Show all '+group.count}}</button>
+          </div>
+          <p *ngIf="!group.count"><ng-container *ngTemplateOutlet="emptyArt"></ng-container>{{search() || format() || dateRange() ? 'No matching posts.' : 'No posts synced for this account yet.'}}</p>
+          <div class="library-grid" *ngIf="group.count">
+            <article *ngFor="let post of group.posts"><button class="library-post" (click)="openContent(post)">
+              <span class="library-image"><span class="view-cue" aria-hidden="true">View insights ↗</span>
+                <span aria-hidden="true">{{post.format}}</span>
+                <img *ngIf="artwork(post)" [src]="artwork(post)" alt="" loading="lazy" (error)="$any($event.target).hidden=true">
+              </span>
+              <span class="library-text">
+                <small>{{post.format}} · {{post.publishedAt | date:'d MMM y'}}</small>
+                <strong>{{post.title || 'Untitled post'}}</strong>
+                <span class="library-counts"><span>{{compact(post.views)}} views</span><span>{{compact(post.likes)}} likes</span><span>{{compact(post.comments)}} comments</span></span>
+              </span>
+            </button>
+            <div class="tool-row"><button (click)="compare(post)" [attr.aria-pressed]="picked(post)">{{picked(post)?'Selected':'Compare'}}</button>
+            <a *ngIf="original(post) as url" [href]="url" target="_blank" rel="noopener noreferrer">Original ↗</a></div></article>
+          </div>
+        </section>
+      </ng-container>
+      <section class="panel discovery" *ngIf="nav()==='Competitors'">
+        <div class="discover-head">
+          <div><small>PUBLIC PROFILES · {{selectedPlatform() | uppercase}}</small><h2>{{selectedPlatform()==='instagram'?'Profile comparison':'Channel comparison'}}</h2></div>
+          <select aria-label="Rank channels by" [value]="peerMetric()" (change)="peerMetric.set($any($event.target).value)">
+            <option value="subscribers">{{selectedPlatform()==='instagram'?'Followers':'Subscribers'}}</option>
+            <option value="views" *ngIf="selectedPlatform()==='youtube'">Latest views</option>
+            <option value="posts" *ngIf="selectedPlatform()==='instagram'">Total posts</option>
+            <ng-container *ngIf="selectedPlatform()==='youtube'"><option value="likes">Latest likes</option><option value="comments">Latest comments</option></ng-container>
+          </select>
         </div>
-        <h3>Latest Five</h3>
-        <p *ngIf="!archive().length">No published items synced yet.</p>
-        <button class="content-row" *ngFor="let c of archive().slice(0,5)" (click)="openContent(c)">
-          <img *ngIf="c.thumbnail" [src]="artwork(c)" alt="">
-          <span class="content-info"><b>{{c.title || c.format}}</b><small>{{c.publishedAt}}</small></span>
-          <span>{{compact(c.views)}} views</span><span>{{compact(c.likes)}} likes</span>
-          <span>{{compact(c.comments)}} comments</span><span>{{compact(c.reach)}} reach</span>
+        <p *ngIf="selectedAccount()?.mode!=='Live'">Connect a live account to compare public profiles.</p>
+        <ng-container *ngIf="selectedAccount()?.mode==='Live'">
+          <div class="tool-row">
+            <input #handle placeholder="@handle" aria-label="Competitor handle" (keydown.enter)="watch(handle.value)">
+            <button (click)="watch(handle.value)">Track privately</button>
+            <small>Saved only in CreatorPulse</small>
+          </div>
+          <p role="status" *ngIf="watchMessage()">{{watchMessage()}}</p>
+          <div *ngIf="finding()" class="skeleton" role="status">Checking public profiles…</div>
+          <p *ngIf="discovered()?.topic as topic">{{topic}}</p>
+          <p *ngIf="!finding() && !discovered()?.channels?.length">Related profiles unavailable. Try a public handle.</p>
+          <article class="peer" *ngFor="let c of peerRows();index as i">
+            <div class="peer-name">
+              <img *ngIf="c.image;else initials" [src]="c.image" alt="">
+              <ng-template #initials><span>{{c.name.replace('@','').charAt(0) | uppercase}}</span></ng-template>
+              <div><small>{{c.watched?'TRACKING':'SUGGESTED'}}</small>
+              <a [href]="(selectedPlatform()==='youtube'?'https://www.youtube.com/channel/':'https://www.instagram.com/')+c.channelId" target="_blank" rel="noopener noreferrer">{{c.name}} ↗</a></div>
+            </div>
+            <div class="peer-numbers">
+              <span><b>{{compact(c.subscribers)}}</b>{{selectedPlatform()==='youtube'?'Subscribers':'Followers'}}</span>
+              <span *ngIf="selectedPlatform()==='youtube'"><b>{{compact(c.views)}}</b>Views</span>
+              <span *ngIf="selectedPlatform()==='instagram'"><b>{{compact(c.posts)}}</b>Posts</span>
+              <ng-container *ngIf="selectedPlatform()==='youtube'"><span><b>{{compact(c.likes)}}</b>Likes</span><span><b>{{compact(c.comments)}}</b>Comments</span></ng-container>
+            </div>
+            <button *ngIf="c.watched || c.updated" (click)="watch(c.channelId,c.watched)">{{c.watched?'Remove':'Track'}}</button>
+            <div class="peer-meta" *ngIf="selectedPlatform()==='youtube'"><span>Latest post · {{c.title || 'Unavailable'}} {{c.published | date:'mediumDate'}}</span>
+              <small *ngIf="c.updated">Checked {{c.updated | date:'short'}}</small></div>
+            <div class="peer-bar" *ngIf="c[peerMetric()]!=null"><i [style.width.%]="c.width"></i></div>
+          </article>
+          <small *ngIf="peerRows().length && selectedPlatform()==='youtube'">Bars compare the selected metric. Post counts reflect the latest available upload. Publication dates vary.</small>
+        </ng-container>
+      </section>
+      <div class="platform-tabs" role="group" aria-label="Trending platform" *ngIf="nav()==='Trending'">
+        <button *ngFor="let name of ['YouTube','Instagram']" [attr.aria-pressed]="trendPlatform()===name.toLowerCase()"
+          (click)="switchTrend(name==='YouTube'?'youtube':'instagram')">
+          <img [src]="'/assets/'+name.toLowerCase()+'-brand.png'" alt="">{{name}}
         </button>
-      </section>
-      <section class="panel content-panel" *ngIf="(nav()==='Overview' && !selectedAccount()) || nav()==='Instagram' || nav()==='YouTube' || nav()==='Content Intelligence' || nav()==='Content Planner'">
-        <div class="panel-head"><div><p>{{nav()==='Content Planner'?'PUBLISHED ITEMS':'CONTENT'}}</p><h3>{{nav()==='Overview'?'Recent top content':nav()==='Content Planner'?'Published content':'Content library'}}</h3></div><span>{{filteredContent().length}} items · selected range</span></div>
-        <div class="content-list">
-          <button class="content-row" *ngFor="let c of filteredContent().slice(0,nav()==='Overview'?4:filteredContent().length)" (click)="openContent(c)">
-            <img [src]="artwork(c)" [alt]="c.title">
-            <span class="content-info"><span class="platform-tag" [class.youtube]="c.platform.toLowerCase()==='youtube'">{{platformLabel(c.platform)}}</span><b>{{c.title}}</b><small>{{c.format}} · {{c.publishedAt}}</small></span>
-            <span class="stat"><b>{{compact(c.views)}}</b><small>views</small></span>
-            <span class="stat"><b>{{compact(c.likes)}}</b><small>likes</small></span>
-            <span class="stat"><b>{{percentage(c.engagementRate)}}</b><small>engagement</small></span>
-          </button>
+      </div>
+      <section class="panel discovery" *ngIf="nav()==='Trending'">
+        <div class="discover-head">
+          <div><small>PUBLIC DISCOVERY</small><h2>{{selectedPlatform()==='instagram'?'Explore Instagram':'Popular on YouTube'}}</h2></div>
+          <select *ngIf="trendPlatform()==='youtube' && trend() as t" aria-label="Chart country" [value]="t.code || ''" (change)="loadTrends($any($event.target).value)">
+            <option value="" disabled>Choose country</option>
+            <option *ngFor="let region of t.regions" [value]="region.code" [selected]="region.code===t.code">{{region.name}}</option>
+          </select>
         </div>
-      </section>
-
-      <section class="panel leaderboard" *ngIf="selectedAccount()?.mode==='Live' && (nav()==='Overview' || nav()==='Competitors')">
-        <small class="kicker">ACCOUNT WATCHLIST</small><h3>{{competitors().length ? 'Competitor leaderboard' : 'Your watchlist'}}</h3>
-        <p *ngIf="selectedPlatform()==='youtube'">Public YouTube channels ranked by visible subscribers. Hidden counts appear last.</p>
-        <p *ngIf="selectedPlatform()!=='youtube'">Instagram Login does not grant access to arbitrary competitor profiles. No accounts are scraped.</p>
-        <div *ngIf="selectedPlatform()==='youtube'" style="overflow:auto">
-          <input #handle placeholder="@handle or YouTube handle URL" aria-label="YouTube competitor">
-          <button class="brief-action" (click)="watch(handle.value)">Add channel</button>
-          <p>{{watchMessage()}}</p>
-          <p *ngIf="!competitors().length">Your suggested competitor appears above. Add a handle here to track a channel separately.</p>
-          <table *ngIf="competitors().length" class="watch"><thead><tr><th>Rank</th><th>Channel</th><th>Subscribers</th><th>Latest upload</th><th>Views</th><th>Likes</th><th>Comments</th><th>Updated</th><th></th></tr></thead>
-            <tbody><tr *ngFor="let c of competitors(); index as rank"><td>{{c.subscribers==null?'?':rank+1}}</td><td><img *ngIf="c.image" width="32" [src]="c.image" alt=""> {{c.name}}</td><td>{{compact(c.subscribers)}}</td><td>{{c.title || 'Unavailable'}} <small>{{c.published | date}}</small></td><td>{{compact(c.views)}}</td><td>{{compact(c.likes)}}</td><td>{{compact(c.comments)}}</td><td>{{c.updated | date:'medium'}}</td><td><button (click)="watch(c.channelId,true)">Remove</button></td></tr></tbody>
-          </table>
-        </div>
+        <p *ngIf="trendPlatform()==='youtube' && !hasLive()">Connect a live account to explore public posts.</p>
+        <p *ngIf="trendPlatform()==='instagram' && !instagramAccess()">Connect Instagram to explore public hashtags.</p>
+        <p *ngIf="trendError()" role="status">{{trendError()}}</p>
+        <div class="skeleton" *ngIf="trendLoading()">Loading public data…</div>
+        <ng-container *ngIf="selectedPlatform()==='youtube' && !trendLoading() && trend() as t">
+          <p>YouTube’s most popular chart for music, movies and gaming. View counts are global.</p>
+          <p *ngIf="!t.code">Choose a country to see its chart.</p>
+          <p *ngIf="t.code && !t.chart?.videos?.length"><ng-container *ngTemplateOutlet="emptyArt"></ng-container>No chart available for this country.</p>
+          <small *ngIf="t.chart">Updated {{t.chart.updated | date:'medium'}}</small>
+          <div class="library-grid">
+            <a class="library-post trend-preview" *ngFor="let v of t.chart?.videos;index as rank" [href]="'https://www.youtube.com/watch?v='+v.id" target="_blank" rel="noopener noreferrer">
+              <span class="library-image"><img *ngIf="v.image" [src]="v.image" alt="" loading="lazy"><b>#{{rank+1}}</b><span class="view-cue" aria-hidden="true">Watch on YouTube ↗</span></span>
+              <span class="library-text"><small>{{v.creator}} · {{v.published | date}}</small><strong>{{v.title}}</strong>
+              <span class="library-counts">{{compact(v.views)}} views · {{compact(v.likes)}} likes · {{compact(v.comments)}} comments</span></span>
+            </a>
+          </div>
+        </ng-container>
+        <ng-container *ngIf="selectedPlatform()==='instagram' && instagramAccess()">
+          <p>Top public posts for a hashtag. A country tag describes the topic, not the location of viewers or creators.</p>
+          <div class="tool-row"><input #word [value]="countryTag()" placeholder="Country or topic hashtag" aria-label="Instagram hashtag">
+            <button [disabled]="trendLoading()" (click)="searchTag(word.value)">Explore tag</button></div>
+          <p *ngIf="tag() && !trendLoading() && !trendError()">#{{tag()}} · {{tagPosts().length || 'No'}} public posts returned</p>
+          <article class="trial" *ngFor="let media of tagPosts()">
+            <a [href]="media.url" target="_blank" rel="noopener noreferrer">{{media.title | slice:0:135}} ↗</a>
+            <p>{{compact(media.likes)}} likes · {{compact(media.comments)}} comments</p>
+          </article>
+        </ng-container>
       </section>
       <section class="panel demand" *ngIf="nav()==='Audience Intelligence'">
         <p *ngIf="!aiAnalysis()?.audience?.sample">Audience patterns unavailable. Feedback requires permission and an eligible comment sample.</p>
         <div class="panel-head"><div><p>CONTENT METADATA</p><h3>Topics in published content</h3></div><span>Not audience-demand estimates</span></div>
         <div class="topic" *ngFor="let topic of report()?.emergingTopics; let i=index"><span class="topic-rank">{{(i+1)|number:'2.0-0'}}</span><div><b>{{topic}}</b><small>Appears in selected content tags</small></div></div>
-        <div class="state" *ngIf="!report()?.emergingTopics?.length">No topic tags are available in this selection.</div>
+        <div class="state" *ngIf="!report()?.emergingTopics?.length"><ng-container *ngTemplateOutlet="emptyArt"></ng-container>No topic tags are available in this selection.</div>
       </section>
 
       <section class="panel journal" *ngIf="nav()==='Reports' && facts() as data">
@@ -547,10 +726,15 @@
         <div class="panel-head"><div><p>ACCOUNTS</p><h3>Connect accounts</h3></div><span>Separate provider authorization</span></div>
         <p>Connect up to two YouTube channels and two professional Instagram accounts. Google lets you choose an account each time; CreatorPulse never needs your Google password.</p>
         <div class="actions">
-          <a *ngIf="!isDemo() && instagramAccountCount()<2" class="brief-action" href="/api/providers/instagram/authorize">Connect Instagram</a>
+          <a *ngIf="!isDemo() && instagramAccountCount()<2 && instagramReady()" class="brief-action" href="/api/providers/instagram/authorize">{{providerStatus().facebookLoginRequired?'Connect Instagram via Facebook':'Connect Instagram'}}</a>
           <button class="brief-action" [disabled]="youtubeAccountCount()>=2 || providerStatusLoading() || !providerStatus().youTubeConfigured || isDemo()" (click)="connectYouTube()">Connect YouTube with Google</button>
         </div>
-        <p class="state" *ngIf="providerStatusLoading()">Checking YouTube OAuth configuration…</p>
+        <ng-container *ngIf="!isDemo() && !providerStatusLoading() && !providerStatusError()">
+          <p class="state" *ngIf="!providerStatus().instagramConfigured">{{providerStatus().facebookLoginRequired?'Instagram requires Facebook Login for Business. Check the Meta app credentials, configuration ID and registered HTTPS website root.':'Instagram login has not been configured.'}}</p>
+          <p class="state" *ngIf="providerStatus().instagramConfigured && providerStatus().instagramHostMismatch">Open CreatorPulse on the registered HTTPS website and sign in there to connect Instagram.</p>
+          <p *ngIf="instagramReady() && providerStatus().facebookLoginRequired">Select one professional Instagram profile per connection.</p>
+        </ng-container>
+        <p class="state" *ngIf="providerStatusLoading()">Checking connection settings…</p>
         <p class="state" *ngIf="!providerStatusLoading() && !providerStatusError() && !providerStatus().youTubeConfigured">YouTube is unavailable until Google OAuth client credentials are configured in the backend.</p>
         <p class="state" *ngIf="isDemo()">Sign in to a personal CreatorPulse workspace to connect live YouTube channels; the shared demo workspace cannot store them.</p>
         <p class="state error" *ngIf="providerStatusError()">{{providerStatusError()}}</p>
@@ -561,7 +745,7 @@
           <span class="stat"><b>{{compact(a.followers)}}</b><small>{{a.platform.toLowerCase()==='youtube'?'subscribers':'followers'}}</small></span>
         </button>
         <div class="actions" *ngIf="a.mode==='Live'">
-          <a class="brief-action" [href]="'/api/providers/'+a.platform+'/authorize'">Reconnect</a>
+          <a *ngIf="a.platform.toLowerCase()!=='instagram' || instagramReady()" class="brief-action" [href]="'/api/providers/'+a.platform+'/authorize'">Reconnect</a>
           <button class="brief-action" (click)="disconnect(a)">Disconnect</button>
           <button *ngIf="platformLabel(a.platform)==='YouTube'" class="brief-action" (click)="disconnect(a,true)">Revoke Google access and disconnect</button>
           <a *ngIf="platformLabel(a.platform)==='Instagram'" href="https://www.instagram.com/accounts/manage_access/" target="_blank" rel="noopener noreferrer">Manage Instagram grants</a>
@@ -589,7 +773,7 @@
             <p *ngIf="reaction.sample">{{reaction.sample}} sampled comments / {{reaction.positive}} positive, {{reaction.negative}} negative, {{reaction.neutral}} neutral or unclassified. Local multilingual keyword estimate.</p>
             <p *ngFor="let q of reaction.questions">{{q.text}}</p>
           </ng-container>
-          <div class="detail-stats"><span>Views: {{compact(item.views)}}</span><span>Likes: {{compact(item.likes)}}</span><span>Comments: {{compact(item.comments)}}</span><span>Reach: {{compact(item.reach)}}</span><span>Engagement: {{percentage(item.engagementRate)}}</span></div>
+          <div class="detail-stats"><span>Views: {{compact(item.views)}}</span><span>Likes: {{compact(item.likes)}}</span><span>Comments: {{compact(item.comments)}}</span><span *ngIf="item.reach!=null">Reach: {{compact(item.reach)}}</span><span>Engagement: {{percentage(item.engagementRate)}}</span></div>
           <p>Topics: {{item.topics?.length ? item.topics.join(', ') : 'Unavailable'}}</p>
         </ng-container>
       </article>

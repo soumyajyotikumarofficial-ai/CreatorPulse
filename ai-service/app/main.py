@@ -33,7 +33,16 @@ def encode_note(note: CreatorNote):
     return embed(note.text)
 
 
+class Experiment(BaseModel):
+    title: str
+    postTitle: str | None = None
+    views: int | None = Field(default=None, ge=0)
+    median: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    peers: int = Field(ge=0, le=10)
+
+
 class IntelligenceRequest(BaseModel):
+    experiments: list[Experiment] = Field(default_factory=list)
     notes: list[dict[str, str]] = Field(default_factory=list, max_length=50)
     competitors: list[str] = Field(default_factory=list, max_length=20)
     previous: dict | None = None
@@ -45,6 +54,10 @@ class IntelligenceRequest(BaseModel):
 
 
 class Recommendation(BaseModel):
+    caution: str | None = None
+    track: bool = False
+    hook: str | None = Field(default=None, max_length=260)
+    measure: str | None = Field(default=None, max_length=240)
     title: str = Field(min_length=1)
     action: str = Field(min_length=1)
     evidence: str = Field(min_length=1)
@@ -236,6 +249,11 @@ def _generate_strategy(state: WorkflowState) -> WorkflowState:
     previous = state["request"].get("previous") or {}
     prior = {item["title"] for item in previous.get("recommendations", [])}
     recommendations.sort(key=lambda r: r.title in prior)
+    from .strategy import next_idea
+    idea = next_idea(state)
+    if idea:
+        recommendations = [Recommendation(**idea)] + [
+            r for r in recommendations if not r.title.startswith("What I would change about ")]
     return {**state, "recommendations": recommendations}
 
 
@@ -374,6 +392,29 @@ def workflow(req: IntelligenceRequest) -> IntelligenceResponse:
         "feedback": [],
         "recommendations": [],
     })
+    return finish_report(req, result)
+
+
+@app.post("/workflow-progress")
+def workflow_progress(req: IntelligenceRequest):
+    from fastapi.responses import StreamingResponse
+
+    def events():
+        state = {"request": req.model_dump(), "recommendations": [], "feedback": [],
+                 "performance": {}, "evidence": []}
+        steps = {"retrieve": 1, "performance": 2, "feedback": 3, "history": 4, "creative": 5}
+        for update in _graph().stream(state, stream_mode="updates"):
+            for node, values in update.items():
+                if node in steps:
+                    yield json.dumps({"completed": steps[node]}) + "\n"
+                if node == "report":
+                    validated = finish_report(req, values)
+                    yield json.dumps({"result": validated.model_dump()}) + "\n"
+
+    return StreamingResponse(events(), media_type="application/x-ndjson")
+
+
+def finish_report(req, result):
     if req.demo and selected_provider() == "gemini" and len(req.content) >= 3:
         return intelligence(req.model_copy(update={"comments": [], "notes": [], "competitors": []}))
     report = result["report"]

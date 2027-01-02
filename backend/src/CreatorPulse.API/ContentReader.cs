@@ -13,11 +13,17 @@ public static class ContentReader
     static long? Count(JsonElement row, string key) =>
         long.TryParse(Field(row, key), out var value) ? value : null;
 
-    internal static async Task<JsonElement> Read(HttpClient client, string url, string token, CancellationToken ct)
+    internal static async Task<JsonElement> Read(HttpClient client, string url, string token, CancellationToken ct, Action? denied=null)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Authorization = new("Bearer", token);
         using var result = await client.SendAsync(request, ct);
+        if (denied!=null && !result.IsSuccessStatusCode)
+        {
+            var body=await result.Content.ReadFromJsonAsync<JsonElement>(ct);
+            if (body.TryGetProperty("error",out var error) && error.TryGetProperty("code",out var code)
+                && code.TryGetInt32(out var number) && number==10) denied();
+        }
         result.EnsureSuccessStatusCode();
         return await result.Content.ReadFromJsonAsync<JsonElement>(ct);
     }

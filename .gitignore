@@ -35,6 +35,7 @@ test-results/
 playwright-report/
 blob-report/
 artifacts/studio/
+artifacts/pg-local/
 *.db-journal
 *.vec
 *.index

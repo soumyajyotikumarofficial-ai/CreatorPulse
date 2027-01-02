@@ -45,9 +45,11 @@ public static class ProviderEndpoints
             catch (DbUpdateException) { return Results.Conflict(); }
         }).RequireAuthorization().AddEndpointFilter<CsrfValidationEndpointFilter>();
 
-        providers.MapGet("/status", (IConfiguration configuration) =>
+        providers.MapGet("/status", (IConfiguration configuration, HttpRequest request) =>
             Results.Ok(new ProviderStatusResponse(
                 InstagramConfigured: HasMetaConfiguration(configuration),
+                FacebookLoginRequired: FacebookLogin.Requested(configuration),
+                InstagramHostMismatch: FacebookLogin.Enabled(configuration) && !FacebookLogin.MatchesHost(configuration,request),
                 YouTubeConfigured: HasYouTubeConfiguration(configuration),
                 GoogleSignInConfigured: false,
                 GeminiConfigured: !string.IsNullOrWhiteSpace(configuration["Gemini:ApiKey"]) ||
@@ -56,6 +58,7 @@ public static class ProviderEndpoints
 
         providers.MapGet("/{platform}/authorize", (
             string platform,
+            HttpRequest request,
             ClaimsPrincipal principal,
             IConfiguration configuration,
             IDataProtectionProvider protectionProvider) =>
@@ -79,8 +82,12 @@ public static class ProviderEndpoints
             if (normalized == SocialPlatform.Instagram)
             {
                 if (!HasMetaConfiguration(configuration)) return Results.Problem("Instagram OAuth is not configured.", statusCode: 503);
-                if (FacebookLogin.Enabled(configuration))
+                if (FacebookLogin.Requested(configuration))
+                {
+                    if (!FacebookLogin.MatchesHost(configuration,request))
+                        return Results.Problem("Start Instagram sign-in on the registered HTTPS website.",statusCode:400);
                     return Results.Redirect(FacebookLogin.Dialog(configuration, state));
+                }
                 var redirectUri = configuration["Meta:InstagramRedirectUri"] ??
                                   "http://localhost:5078/api/providers/instagram/callback";
                 var query = new Dictionary<string, string?>
@@ -154,7 +161,7 @@ public static class ProviderEndpoints
                 return Results.Redirect($"{frontend}/?providerError=oauth-state-expired");
             await db.Database.ExecuteSqlRawAsync("DELETE FROM OAuthUses WHERE UsedAt < unixepoch()-1200", cancellationToken);
             if (await db.Database.ExecuteSqlInterpolatedAsync(
-                $"INSERT OR IGNORE INTO OAuthUses VALUES ({oauthState.Nonce},unixepoch())", cancellationToken) != 1)
+                $"INSERT INTO OAuthUses VALUES ({oauthState.Nonce},unixepoch()) ON CONFLICT DO NOTHING", cancellationToken) != 1)
                 return Results.Redirect($"{frontend}/?providerError=oauth-state-replayed");
 
             var normalized = NormalizePlatform(platform);
@@ -464,7 +471,8 @@ public static class ProviderEndpoints
 
     private static bool HasMetaConfiguration(IConfiguration configuration) =>
         IsConfigured(configuration["Meta:AppId"]) &&
-        IsConfigured(configuration["Meta:AppSecret"]);
+        IsConfigured(configuration["Meta:AppSecret"]) &&
+        (!FacebookLogin.Requested(configuration) || FacebookLogin.Enabled(configuration));
 
     private static bool HasYouTubeConfiguration(IConfiguration configuration) =>
         IsConfigured(configuration["YouTube:ClientId"]) &&
@@ -593,6 +601,8 @@ public static class ProviderEndpoints
         string CodeVerifier);
     public sealed record ProviderStatusResponse(
         bool InstagramConfigured,
+        bool FacebookLoginRequired,
+        bool InstagramHostMismatch,
         bool YouTubeConfigured,
         bool GoogleSignInConfigured,
         bool GeminiConfigured);
